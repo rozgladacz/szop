@@ -17,7 +17,9 @@ Dockerfile text eol=lf
 Caddyfile text eol=lf
 
 # Pliki binarne — bez konwersji
+app/static/vendor/bootstrap-*/** -text
 *.db binary
+*.db.seed binary
 *.png binary
 *.jpg binary
 *.ico binary

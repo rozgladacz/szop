@@ -116,7 +116,7 @@
     "description": "Has cover when more than 2” from enemies."
   },
   "waagh": {
-    "name": "Waagh!",
+    "name": "Isolation",
     "description": "If your unit is below half its starting Toughness and there is no other friendly unit with this ability within 12”, your attacks have -1 AP and attacks against you have +1 AP."
   },
   "ostrozny": {

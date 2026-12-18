@@ -702,7 +702,7 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - koszt:
     bazowy: X × (1 + 3 za Samolot + 0,5 za Skok + 0,25 za Szybki/Zwinny)
 
-### 36. Waagh!
+### 36. Osamotnienie
 
 - WYŁĄCZONE — zdolność wycofana z SZOP. ID zarezerwowane (nie wykorzystywać ponownie).
 

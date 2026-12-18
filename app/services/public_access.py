@@ -55,9 +55,12 @@ def _digest(purpose: str, value: str) -> str:
 class AttemptLimiter:
     """Bounded, process-local counters. Keys contain no raw addresses or usernames."""
 
-    def __init__(self):
+    def __init__(self, *, window: int = 60, per_network: int = 5, total: int = 30):
         self._lock = Lock()
-        self._minute = -1
+        self._window = window
+        self._per_network = per_network
+        self._total = total
+        self._period = -1
         self._counts: dict[tuple[str, str], int] = {}
 
     def retry_after(self, action: str, request: Request, username: str = "") -> int | None:
@@ -71,18 +74,18 @@ class AttemptLimiter:
         except ValueError:
             host = "unknown"
 
-        limits = [((action, _digest("network", host)), 10 if action == "login" else 5)]
+        limits = [((action, _digest("network", host)), 10 if action == "login" else self._per_network)]
         if action == "login":
             limits.append(((action, _digest("account", username.casefold())), 15))
-        limits.append(((action, "all"), 60 if action == "login" else 30))
+        limits.append(((action, "all"), 60 if action == "login" else self._total))
 
         with self._lock:
-            minute, elapsed = divmod(int(time.monotonic()), 60)
-            if minute != self._minute:
+            period, elapsed = divmod(int(time.monotonic()), self._window)
+            if period != self._period:
                 self._counts.clear()
-                self._minute = minute
+                self._period = period
             if any(self._counts.get(key, 0) >= limit for key, limit in limits):
-                return 60 - elapsed
+                return self._window - elapsed
             for key, _ in limits:
                 self._counts[key] = self._counts.get(key, 0) + 1
         return None
@@ -103,24 +106,28 @@ def _form_signer() -> URLSafeSerializer:
     return URLSafeSerializer(config.SECRET_KEY, salt="public-signup")
 
 
-def issue_form(request: Request) -> str:
-    nonce = request.session.get(SIGNUP_NONCE)
+def issue_form(request: Request, *, nonce_key: str = SIGNUP_NONCE) -> str:
+    nonce = request.session.get(nonce_key)
     if nonce is None:
-        nonce = request.session[SIGNUP_NONCE] = secrets.token_urlsafe(24)
+        nonce = request.session[nonce_key] = secrets.token_urlsafe(24)
     return _form_signer().dumps([nonce, time.time()])
 
 
 def valid_form(request: Request, form_token: str, website: str, access_code: str) -> bool:
-    if website or not request.session.get(SIGNUP_NONCE):
-        return False
     if REGISTRATION_CODE and not hmac.compare_digest(REGISTRATION_CODE.encode(), access_code.encode()):
+        return False
+    return valid_timed_form(request, form_token, website, nonce_key=SIGNUP_NONCE)
+
+
+def valid_timed_form(request: Request, form_token: str, website: str, *, nonce_key: str) -> bool:
+    if website or not request.session.get(nonce_key):
         return False
     try:
         nonce, issued = _form_signer().loads(form_token)
         age = time.time() - issued
     except (BadData, ValueError, TypeError):
         return False
-    return nonce == request.session[SIGNUP_NONCE] and MIN_FORM_AGE <= age <= FORM_LIFETIME
+    return nonce == request.session[nonce_key] and MIN_FORM_AGE <= age <= FORM_LIFETIME
 
 
 def add_session(db: Session, user: models.User) -> str:

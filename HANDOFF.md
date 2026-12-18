@@ -11,6 +11,7 @@
 
 | Wątek (link) | Cel (1 zdanie) | Pliki zablokowane | Status |
 |---|---|---|---|
+| [HANDOFF_kontakt-offline](docs/handoffs/HANDOFF_kontakt-offline.md) | Instalacja offline, kontakt, licencje i porównanie ewolucji zasad SZOP | — | Ready for archive |
 | [HANDOFF_publiczne-testy](docs/handoffs/HANDOFF_publiczne-testy.md) | Rejestracja testowa bez e-maila i audyt przed publicznym linkiem | auth, konfiguracja publiczna, nowe tabele sesji i limitów | Gotowe lokalnie, publikacja wstrzymana |
 | [HANDOFF_wersja-angielska](docs/handoffs/HANDOFF_wersja-angielska.md) | Lokalizacja PL/EN | i18n, użytkownik, szablony, JS, eksporty | Ready for archive |
 | [HANDOFF_rozmiar-podstawki](docs/handoffs/HANDOFF_rozmiar-podstawki.md) | `Unit.base_size` (mała/średnia/duża) + zniżka kosztu broni wręcz dla modeli-nadmiaru (wpływa na klasyfikację Wojownik/Strzelec) + „Walczące modele" w Stanie Bitewnym | `app/models.py`, `app/services/costs/{_engine,crowding,quote,role_totals}.py`, `app/routers/{rosters,export,armies}.py`, `app/templates/{unit_form,roster_battle_state}.html`, `app/static/js/{battle_state,payload_adapters}.js` | In progress |

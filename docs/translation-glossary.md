@@ -73,7 +73,7 @@ Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znacz
 | Bohater | Hero |
 | Aura | Aura |
 | Straceńcy | Fanatics |
-| Waagh | Waagh |
+| Osamotnienie | Isolation |
 | Zasadzka | Ambush |
 | Zwiadowca | Scout |
 | Szybki/Wolny | Fast/Slow |

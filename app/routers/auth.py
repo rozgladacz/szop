@@ -18,12 +18,16 @@ from ..security import (
     pwd_context,
     verify_password,
 )
-from ..services import public_access
+from ..services import contact, public_access
 from ..services.settings import get_registration_open
 from ..templating import Jinja2Templates
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+def _login_destination(request: Request, user: models.User) -> str:
+    return "/users/messages" if user.is_admin and request.query_params.get("inbox") == "1" else "/"
 
 
 def _logged_in(request: Request, user: models.User, token: str | None = None):
@@ -33,12 +37,14 @@ def _logged_in(request: Request, user: models.User, token: str | None = None):
         request.session["user_id"] = user.id
     else:
         request.session[public_access.SESSION_KEY] = token
-    return set_language_cookie(RedirectResponse(url="/", status_code=303), user.preferred_language, secure=config.SESSION_HTTPS_ONLY)
+    response = RedirectResponse(url=_login_destination(request, user), status_code=303)
+    return set_language_cookie(response, user.preferred_language, secure=config.SESSION_HTTPS_ONLY)
 
 
 def _login_response(request: Request, error: str | None = None, status_code: int = 200, headers=None):
     return templates.TemplateResponse(
-        "auth_login.html", {"request": request, "error": error}, status_code=status_code, headers=headers,
+        "auth_login.html", {"request": request, "error": error, "registration_open": get_registration_open()},
+        status_code=status_code, headers=headers,
     )
 
 
@@ -59,13 +65,60 @@ def _registration_response(request: Request, registration_open: bool, error=None
     )
 
 
+def _contact_response(request, user, *, error=None, body="", reply_to="", retry=None, sent=False):
+    headers = {"Cache-Control": "no-store"}
+    if retry:
+        headers["Retry-After"] = str(retry)
+    return templates.TemplateResponse(
+        "contact.html",
+        {
+            "request": request, "user": user, "error": error, "sent": sent,
+            "body": body, "reply_to": reply_to,
+            "message_limit": contact.MESSAGE_LIMIT, "reply_limit": contact.REPLY_LIMIT,
+            "form_token": None if sent else public_access.issue_form(request, nonce_key=contact.FORM_NONCE),
+        },
+        status_code=429 if retry else 400 if error else 200, headers=headers,
+    )
+
+
+@router.get("/contact", response_class=HTMLResponse)
+def contact_form(request: Request, current_user: Annotated[models.User | None, Depends(get_current_user(optional=True))]):
+    return _contact_response(request, current_user, sent=request.session.pop("contact_sent", False))
+
+
+@router.post("/contact")
+def send_contact(
+    request: Request,
+    current_user: Annotated[models.User | None, Depends(get_current_user(optional=True))],
+    body: Annotated[str, Form()] = "",
+    reply_to: Annotated[str, Form()] = "",
+    form_token: Annotated[str, Form()] = "",
+    website: Annotated[str, Form()] = "",
+):
+    body, reply_to = body.strip(), reply_to.strip()
+    retry = public_access.attempts.retry_after("contact", request)
+    if retry:
+        return _contact_response(request, current_user, error=public_access.ATTEMPT_ERROR, retry=retry)
+    if (not body or len(body) > contact.MESSAGE_LIMIT or len(reply_to) > contact.REPLY_LIMIT
+            or not public_access.valid_timed_form(request, form_token, website, nonce_key=contact.FORM_NONCE)):
+        return _contact_response(request, current_user, error="Sprawdź wiadomość i spróbuj ponownie.",
+                                 body=body[:contact.MESSAGE_LIMIT], reply_to=reply_to[:contact.REPLY_LIMIT])
+    retry = contact.submissions.retry_after("contact", request)
+    if retry or not contact.save(body, reply_to):
+        return _contact_response(request, current_user, error=public_access.ATTEMPT_ERROR, retry=retry or 3600,
+                                 body=body, reply_to=reply_to)
+    request.session.pop(contact.FORM_NONCE, None)
+    request.session["contact_sent"] = True
+    return RedirectResponse("/auth/contact", status_code=303)
+
+
 @router.get("/login", response_class=HTMLResponse)
 def login_form(
     request: Request,
     current_user: Annotated[models.User | None, Depends(get_current_user(optional=True))],
 ):
     if current_user:
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url=_login_destination(request, current_user), status_code=303)
     return _login_response(request)
 
 

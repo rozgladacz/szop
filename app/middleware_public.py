@@ -40,7 +40,7 @@ def _reject_public_request(scope) -> JSONResponse | None:
     headers = Headers(scope=scope)
     if method not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(headers):
         return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
-    if method == "POST" and path in {"/auth/login", "/auth/register"}:
+    if method == "POST" and path in {"/auth/login", "/auth/register", "/auth/contact"}:
         media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
         length = headers.get("content-length", "")
         if media_type != "application/x-www-form-urlencoded":

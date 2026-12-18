@@ -269,7 +269,7 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
     ),
     AbilityDefinition(
         slug="waagh",
-        name="Waagh!",
+        name="Osamotnienie",
         type="passive",
         description=(
             "Jeżeli twój oddział ma poniżej połowy początkowej wytrzymałości i nie ma innego "
@@ -1054,6 +1054,7 @@ def _normalize(text: str | None) -> str:
 
 ABILITY_ALIASES = {
     _normalize("nieustepliwy"): "przygotowanie",
+    _normalize("Waagh!"): "waagh",  # import dawnych nazw wycofanej zdolności
 }
 
 

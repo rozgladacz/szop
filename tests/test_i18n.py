@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import sys
 from pathlib import Path
 
@@ -91,6 +93,14 @@ def test_downloads_list_only_direct_pdfs(client, tmp_path, monkeypatch):
     response = browser.get('/downloads', headers={'accept-language': 'en'})
     assert response.status_code == 200
     assert 'Downloads' in response.text
+    assert 'Offline calculator' in response.text
+    assert 'href="https://github.com/rozgladacz/szop"' in response.text
+    assert 'Licensing and contact' in response.text
+    assert 'https://creativecommons.org/licenses/by-nc-sa/4.0/' in response.text
+    assert 'https://polyformproject.org/licenses/noncommercial/1.0.0' in response.text
+    assert 'href="/auth/contact"' in response.text
+    opr_link = '<a href="https://www.onepagerules.com/">One Page Rules</a>'
+    assert f'thank {opr_link}' in response.text
     assert 'English.PDF' in response.text and 'Zasady żółte.pdf' in response.text
     assert 'notes.md' not in response.text and 'rules.docx' not in response.text
     assert 'nested.pdf' not in response.text
@@ -99,6 +109,24 @@ def test_downloads_list_only_direct_pdfs(client, tmp_path, monkeypatch):
         if path.is_file():
             path.unlink()
     assert 'No files available to download.' in browser.get('/downloads', headers={'accept-language': 'en'}).text
+    empty = browser.get('/downloads').text
+    assert 'Kalkulator offline' in empty
+    assert 'Licencje i kontakt' in empty
+    assert f'Dziękuję również {opr_link}' in empty
+    assert 'href="https://github.com/rozgladacz/szop"' in empty
+
+
+def test_offline_bootstrap_matches_integrity(client):
+    browser, _ = client
+    html = browser.get('/downloads').text
+    assert 'cdn.jsdelivr.net' not in html
+    for filename in ('bootstrap.min.css', 'bootstrap.bundle.min.js'):
+        path = f'/static/vendor/bootstrap-5.3.3/{filename}'
+        assert path in html
+        response = browser.get(path)
+        assert response.status_code == 200
+        digest = base64.b64encode(hashlib.sha384(response.content).digest()).decode()
+        assert f'integrity="sha384-{digest}"' in html
 
 
 def test_template_literals_do_not_translate_user_values(client):

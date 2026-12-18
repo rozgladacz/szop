@@ -27,6 +27,7 @@
 5. **Baza w preview = produkcyjna.** `data/szop.db` z danymi. Pusta baza dyskwalifikuje preview do akceptacji. Wersja w git jest źródłem prawdy.
 6. **Stop-and-revert** — gdy user mówi "nie", "wrong", "cofnij" — zatrzymaj się, **odwróć ostatnią zmianę**, zapytaj o uściślenie.
 7. **Destructive git** — przed `reset --hard` / `push --force` / `checkout .` wypisz `git remote -v` i `git branch`. Potwierdź repo (OPR vs OPR_Prod). Detale: [docs/git-workflow.md](docs/git-workflow.md).
+8. **Polskie podręczniki SZOP w DOCX i PDF są wyłącznie do odczytu.** Zasada dotyczy wszystkich wersji, także roboczych i archiwalnych, niezależnie od nazwy i katalogu. Możesz czytać i analizować treść. Obowiązuje zakaz edycji, nadpisywania, podmiany, regenerowania, przenoszenia, zmiany nazw i usuwania tych plików. Proponowane zmiany w treści przedstaw użytkownikowi w odpowiedzi.
 
 ## [REQUIRED] — procedury obowiązkowe
 

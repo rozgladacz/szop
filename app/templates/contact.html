@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ t('Kontakt') }} - SZOP{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-8 col-lg-6">
+    <h1 class="h3">{{ t('Kontakt z administratorem') }}</h1>
+    {% if sent %}
+    <p class="alert alert-success" role="status">{{ t('Wiadomość trafiła do skrzynki administratora.') }}</p>
+    {% else %}
+    <p>{{ t('Możesz poprosić o dostęp lub zgłosić problem. Nie podawaj hasła.') }}</p>
+    {% if not request.state.public_mode %}
+    <p class="alert alert-info">{{ t('W tej instalacji wiadomość pozostanie na lokalnym serwerze SZOP.') }}</p>
+    {% endif %}
+    {% if error %}<p class="alert alert-danger" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" class="card card-body">
+      <input type="hidden" name="form_token" value="{{ form_token }}" />
+      <div hidden>
+        <label for="website">Strona internetowa</label>
+        <input id="website" name="website" tabindex="-1" autocomplete="off" />
+      </div>
+      <label class="form-label" for="body">{{ t('Wiadomość') }}</label>
+      <textarea class="form-control" rows="5" name="body" id="body" maxlength="{{ message_limit }}" required aria-describedby="body-hint">{{ body }}</textarea>
+      <div class="form-text mb-3" id="body-hint">{{ t('Maksymalnie {limit} znaków.', limit=message_limit) }}</div>
+      <label class="form-label" for="reply_to">{{ t('Jak Ci odpisać? (opcjonalnie)') }}</label>
+      <input class="form-control" name="reply_to" id="reply_to" maxlength="{{ reply_limit }}" value="{{ reply_to }}" aria-describedby="reply-hint" />
+      <div class="form-text mb-3" id="reply-hint">{{ t('Jeśli chcesz otrzymać odpowiedź, podaj e-mail lub nick i nazwę komunikatora.') }}</div>
+      <p class="small text-muted">{{ t('Wiadomość i dane do odpowiedzi widzą tylko administratorzy tej instalacji. Skrzynka przechowuje je przez 30 dni.') }}</p>
+      <button class="btn btn-primary align-self-start" type="submit">{{ t('Wyślij wiadomość') }}</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

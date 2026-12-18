@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+from typing import Annotated
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -12,7 +14,7 @@ from ..db import get_db
 from ..paths import TEMPLATES_DIR
 from ..security import get_current_user, hash_password, is_valid_username
 from ..services import backup as backup_service
-from ..services import db_restore, public_access
+from ..services import contact, db_restore, public_access
 from ..services.settings import get_registration_open, registration_override, set_registration_open
 from ..templating import Jinja2Templates
 
@@ -111,6 +113,32 @@ def list_users(
         error=error,
         error_user_id=error_user_id,
     )
+
+
+@router.get("/messages", response_class=HTMLResponse)
+def inbox(request: Request, current_user: Annotated[models.User, Depends(get_current_user())]):
+    _require_admin(current_user)
+    token = request.session.setdefault("inbox_token", secrets.token_urlsafe(24))
+    return templates.TemplateResponse(
+        "inbox.html",
+        {"request": request, "user": current_user, "messages": contact.messages(), "inbox_token": token},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/messages/{message_id}/delete")
+def delete_message(
+    message_id: int,
+    request: Request,
+    current_user: Annotated[models.User, Depends(get_current_user())],
+    inbox_token: Annotated[str, Form()] = "",
+):
+    _require_admin(current_user)
+    expected = request.session.get("inbox_token", "")
+    if not inbox_token or not secrets.compare_digest(inbox_token.encode(), expected.encode()):
+        raise HTTPException(403, "Brak uprawnień")
+    contact.remove(message_id)
+    return RedirectResponse("/users/messages", status_code=303)
 
 
 @router.get("/backup")

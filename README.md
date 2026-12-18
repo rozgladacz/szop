@@ -4,24 +4,50 @@ Serwerowa aplikacja FastAPI do budowania armii w systemie **SZOP (Szybkie Zasady
 
 ---
 
-## Uruchomienie lokalne (Windows)
+## Kalkulator offline
 
-1. Utwórz i aktywuj środowisko wirtualne:
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate   # Linux/macOS
-   .venv\Scripts\activate      # Windows
-   ```
-2. Zainstaluj zależności:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Uruchom serwer deweloperski:
-   ```bash
-   uvicorn app.main:app --reload --port 8001
-   ```
-   Aplikacja będzie dostępna pod adresem http://127.0.0.1:8001/.
-4. Pierwsze uruchomienie tworzy automatycznie bazę danych i konto administratora `admin`/`admin`.
+Do instalacji potrzebujesz internetu i Pythona 3.13. Pobierz [kod SZOP](https://github.com/rozgladacz/szop) przez **Code → Download ZIP**, rozpakuj archiwum i otwórz terminal w katalogu z plikiem `requirements.txt`.
+
+W Windows PowerShell wykonaj kolejno
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+W Linuksie i macOS użyj `python3` do utworzenia środowiska i `.venv/bin/python` w dwóch kolejnych poleceniach.
+
+Otwórz [lokalny kalkulator](http://127.0.0.1:8001/) w przeglądarce. Przy pierwszym uruchomieniu offline aplikacja tworzy konto `admin` z hasłem `admin`. W zakładce **Użytkownicy** od razu zmień to hasło.
+
+Nowa instalacja zawiera pięć publicznych armii i po jednym przykładowym patrolu do 1000 pkt. Możesz skopiować patrol i dostosować go do swoich modeli. Baza startowa nie zawiera kont, haseł ani prywatnych rozpisek. Aplikacja używa jej tylko wtedy, gdy lokalny plik bazy jeszcze nie istnieje.
+
+Kolejnym razem wystarczy ostatnie polecenie. Kalkulator i jego interfejs działają bez internetu. Dane zapisują się w `data/szop.db` na tym komputerze i nie synchronizują się z serwerem SZOP. Aby zakończyć pracę, wciśnij Ctrl+C w terminalu.
+
+Pozostaw adres `127.0.0.1` i nie przekierowuj portu na routerze. Wdrożenie publiczne wymaga [osobnej konfiguracji](DEPLOY.md).
+
+### Odtworzenie bazy startowej przez opiekuna projektu
+
+Zmień [publiczny katalog](scripts/starter_catalog.json) lub składy patroli w [generatorze](scripts/build_starter.py). Pierwszy wiersz każdej tabeli w katalogu podaje nazwy pól. Broń bez własnej nazwy dziedziczy ją po broni nadrzędnej. Po przeglądzie danych uruchom w katalogu projektu z zainstalowanymi zależnościami deweloperskimi
+
+```bash
+python -m scripts.build_starter
+python -m pytest -q tests/test_starter.py tests/test_strategic_cards.py
+```
+
+Generator tworzy od zera `seeds/szop.db.seed` z katalogu, definicji SZOP i przykładowych składów. Koszty i wyposażenie wyznacza kalkulator. Generator nie pobiera rekordów z `data/szop.db`. Nigdy nie zastępuj pliku startowego kopią bazy graczy. Nowe wydanie nie usuwa wcześniejszych kopii z historii Git, archiwów ani obrazów kontenerów.
+
+## Licencje
+
+Tekst zasad udostępniam na licencji [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.pl), a kod aplikacji na [PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0).
+
+Możesz swobodnie grać i niekomercyjnie modyfikować zasady i aplikację zgodnie z ich warunkami. Jeżeli tworzysz coś nowego, chętnie się o tym dowiem, ale nie jest to obowiązkowe. Jeżeli masz pomysł na zmiany, również daj znać!
+
+Dziękuję również [One Page Rules](https://www.onepagerules.com/) za inspirację i dowód tego, że dobry system bitewny może być prosty.
+
+CC BY-NC-SA obejmuje autorskie teksty zasad SZOP, ich tłumaczenia, opisy zdolności i teksty kart. Przy udostępnianiu podaj źródło `SZOP (rozgladacz)`, dołącz odsyłacz do licencji i oznacz zmiany. Udostępniane opracowania obejmij tą samą licencją lub licencją zgodną z jej warunkami.
+
+Przy przekazywaniu kopii autorskiego kodu SZOP zachowaj [tekst licencji](LICENSE) lub jej URL oraz wymagany wpis z [NOTICE](NOTICE). Materiały i biblioteki osób trzecich zachowują własne licencje. W sprawie komercyjnego wykorzystania materiałów lub kodu wymagającego osobnej zgody skorzystaj z formularza kontaktowego na stronie SZOP.
 
 ---
 

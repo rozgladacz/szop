@@ -21,7 +21,7 @@ from app import config, main, models
 from app import db as app_db
 from app.db import Base, _ensure_admin, get_db
 from app.security import hash_password, verify_password
-from app.services import public_access
+from app.services import contact, public_access
 
 ORIGIN = "https://testserver"
 PASSWORD = "haslo testowe 2026"
@@ -56,6 +56,8 @@ def public_app(tmp_path, monkeypatch):
             yield db
 
     clock = Clock(1000.0)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(contact, "submissions", contact.submission_limit())
     monkeypatch.setattr(config, "PUBLIC_ORIGIN", ORIGIN)
     monkeypatch.setenv("REGISTRATION_OPEN", "true")
     monkeypatch.setattr(public_access, "REGISTRATION_CODE", "")
@@ -98,6 +100,121 @@ def post(client, path, data=None):
 
 def login(client, username, password=PASSWORD):
     return post(client, "/auth/login", {"username": username, "password": password})
+
+
+def contact_data(client, **extra):
+    response = client.get("/auth/contact")
+    assert response.headers["Cache-Control"] == "no-store"
+    token = FormInputs(response.text).values["form_token"]
+    return {"form_token": token, "body": "Proszę o dostęp", **extra}
+
+
+def test_contact_links_follow_registration_state(public_app, monkeypatch):
+    client = browser()
+    assert 'href="/auth/contact"' in client.get("/downloads").text
+    assert "Rejestracja jest obecnie wyłączona." not in client.get("/auth/login").text
+    monkeypatch.setenv("REGISTRATION_OPEN", "false")
+    for path in ("/auth/login", "/auth/register"):
+        response = client.get(path, headers={"Accept-Language": "en"})
+        assert "Registration is currently closed." in response.text
+        assert 'href="/auth/contact">Contact an administrator for access.</a>' in response.text
+    assert "Skontaktuj się" in login(client, "unknown").text
+    english = client.get("/auth/contact", headers={"Accept-Language": "en"})
+    assert "Send message" in english.text and "Up to 320 characters." in english.text
+
+
+def test_contact_inbox_is_admin_only_and_messages_are_plain_text(public_app, monkeypatch):
+    sessions, _ = public_app
+    seed_user(sessions, "player")
+    seed_user(sessions, "admin", is_admin=True)
+    monkeypatch.setenv("REGISTRATION_OPEN", "false")
+    monkeypatch.setattr(public_access, "REGISTRATION_CODE", "invitation")
+    client = browser()
+    data = contact_data(client, body="<script>alert(1)</script>", reply_to="<b>nick</b>")
+    assert post(client, "/auth/contact", data).status_code == 303
+    assert "Wiadomość trafiła" in client.get("/auth/contact").text
+    assert post(client, "/auth/contact", data).status_code == 400
+    assert "alert(1)" not in client.get("/auth/contact").text
+    delete_url = "/users/messages/1/delete"
+    for status in (401, 403):
+        assert client.get("/users/messages").status_code == status
+        assert post(client, delete_url, {"inbox_token": "bad"}).status_code == status
+        assert login(client, "player" if status == 401 else "admin").status_code == 303
+        expected = "/" if status == 401 else "/users/messages"
+        assert client.get("/auth/login?inbox=1").headers["Location"] == expected
+    assert 'href="/users/messages"' in client.get("/users").text
+    inbox = client.get("/users/messages")
+    assert inbox.headers["Cache-Control"] == "no-store"
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in inbox.text and "&lt;b&gt;nick&lt;/b&gt;" in inbox.text
+    assert post(client, delete_url, {"inbox_token": "bad"}).status_code == 403
+    token = FormInputs(inbox.text).values["inbox_token"]
+    assert post(client, delete_url, {"inbox_token": token}).status_code == 303
+    assert "Skrzynka jest pusta." in client.get("/users/messages").text
+
+
+def test_contact_notification_link_takes_admin_to_inbox_after_login(public_app):
+    sessions, _ = public_app
+    seed_user(sessions, "admin", is_admin=True)
+    client = browser()
+    url = "/auth/login?inbox=1"
+    assert client.get(url).status_code == 200
+    signed_in = post(client, url, {"username": "admin", "password": PASSWORD})
+    assert signed_in.headers["Location"] == "/users/messages"
+
+
+@pytest.mark.parametrize("invalid", [
+    {"body": "   "}, {"body": "x" * (contact.MESSAGE_LIMIT + 1)},
+    {"reply_to": "x" * (contact.REPLY_LIMIT + 1)}, {"website": "bot"}, {"form_token": "bad"},
+])
+def test_invalid_contact_rejected(public_app, invalid):
+    client = browser()
+    assert post(client, "/auth/contact", contact_data(client, **invalid)).status_code == 400
+    assert not contact.messages()
+
+
+def test_contact_checks_session_form_age_type_size_and_origin(public_app, monkeypatch):
+    _, clock = public_app
+    monkeypatch.setattr(public_access, "MIN_FORM_AGE", 2)
+    client = browser()
+    data = contact_data(client)
+    signup = register_data(client)
+    path = "/auth/contact"
+    assert post(client, path, data).status_code == 400
+    clock.now += 3
+    assert client.post(path, data=data).status_code == 403
+    assert client.post(path, json=data, headers={"Origin": ORIGIN}).status_code == 415
+    assert post(client, path, {"body": "x" * 4096}).status_code == 413
+    assert post(browser(), path, data).status_code == 400
+    assert post(client, path, {**data, "form_token": signup["form_token"]}).status_code == 400
+    assert post(client, "/auth/register", {**signup, "form_token": data["form_token"]}).status_code == 400
+    clock.now += public_access.FORM_LIFETIME
+    assert post(client, path, data).status_code == 400
+    assert not contact.messages()
+
+
+def test_contact_limits_survive_cookie_reset_and_are_independent_of_login(public_app):
+    sessions, clock = public_app
+    for status in (303, 303, 429):
+        client = browser()
+        response = post(client, "/auth/contact", contact_data(client))
+        assert response.status_code == status
+    assert len(contact.messages()) == 2
+    assert int(response.headers["Retry-After"]) > 0
+    seed_user(sessions, "player")
+    assert login(client, "player").status_code == 303
+    clock.now += 3600
+    assert post(client, "/auth/contact", contact_data(client)).status_code == 303
+
+
+def test_contact_capacity_and_expiry(public_app, monkeypatch):
+    _, clock = public_app
+    monkeypatch.setattr(contact, "CAPACITY", 1)
+    monkeypatch.setattr(contact, "time", public_access.time)
+    assert contact.save("first", "")
+    assert not contact.save("next", "")
+    clock.now += 30 * 86400
+    assert contact.save("new", "")
+    assert [row["body"] for row in contact.messages()] == ["new"]
 
 
 def test_public_register_creates_regular_account_without_contact_fields(public_app):

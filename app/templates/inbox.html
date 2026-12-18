@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ t('Wiadomości') }} - SZOP{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+  <h1 class="h3">{{ t('Wiadomości') }}</h1>
+  <a href="/users">{{ t('Użytkownicy') }}</a>
+</div>
+<p>{{ t('Dane nadawcy są niezweryfikowane. Wiadomości znikają po 30 dniach.') }}</p>
+{% for item in messages %}
+<article class="card card-body mb-3">
+  <div class="d-flex gap-3 justify-content-between align-items-center mb-2">
+    <span class="text-muted small">{{ item.sent_at }} UTC</span>
+    <form method="post" action="/users/messages/{{ item.id }}/delete">
+      <input type="hidden" name="inbox_token" value="{{ inbox_token }}" />
+      <button type="submit" class="btn btn-outline-danger btn-sm">{{ t('Usuń') }}</button>
+    </form>
+  </div>
+  <p class="text-break mb-0" style="white-space: pre-wrap">{{ item.body }}</p>
+  {% if item.reply_to %}<p class="mt-2 mb-0 text-break"><strong>{{ t('Dane do odpowiedzi') }}</strong> · {{ item.reply_to }}</p>{% endif %}
+</article>
+{% else %}
+<p class="text-muted">{{ t('Skrzynka jest pusta.') }}</p>
+{% endfor %}
+{% endblock %}

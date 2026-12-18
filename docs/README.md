@@ -7,6 +7,7 @@ Indeks dokumentacji projektu. Każdy plik ma jeden, jasny zakres.
 | Plik | Zakres |
 |------|--------|
 | [translation-glossary.md](translation-glossary.md) | Oficjalny słownik polsko-angielski zasad, obowiązujący dla kolejnych wersji |
+| [pochodzenie-zasad.md](pochodzenie-zasad.md) | Porównanie nazw, zasad, zdolności i kart SZOP ze źródłami OPR i Games Workshop |
 | [translation-guidelines.md](translation-guidelines.md) | Krótkie wytyczne tłumaczeń: wersja źródła, język, liczby, układ i kontrola jakości |
 | [overview.md](overview.md) | Cel projektu, obszary (Rozpiski/Armie/Zbrojownie), stack technologiczny |
 | [architecture.md](architecture.md) | Model danych, dziedziczenie, mapa submodułów `costs/`, hot path, baza |

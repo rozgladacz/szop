@@ -349,6 +349,10 @@ def _migrate_schema() -> None:
             user_columns = {column["name"] for column in inspector.get_columns("users")}
             if "preferred_language" not in user_columns:
                 connection.execute(text("ALTER TABLE users ADD COLUMN preferred_language VARCHAR(2)"))
+        if "rosters" in table_names:
+            roster_columns = {column["name"] for column in inspector.get_columns("rosters")}
+            if "strategic_cards_json" not in roster_columns:
+                connection.execute(text("ALTER TABLE rosters ADD COLUMN strategic_cards_json TEXT"))
         if "armories" not in table_names:
             return
 
@@ -610,57 +614,57 @@ def init_db() -> None:
             weapon_specs = [
                 {"name": "Lekka broń ręczna", "range": "", "attacks": 1, "ap": -1, "tags": ""},
                 {"name": "Broń ręczna", "range": "", "attacks": 1, "ap": 0, "tags": ""},
-                {"name": "Piłomiecz", "range": "", "attacks": 2, "ap": 0, "tags": ""},
-                {"name": "Eviscertaor", "range": "", "attacks": 3, "ap": 0, "tags": "Impet"},
+                {"name": "Miecz łańcuchowy", "range": "", "attacks": 2, "ap": 0, "tags": ""},
+                {"name": "Ciężki miecz łańcuchowy", "range": "", "attacks": 3, "ap": 0, "tags": "Impet"},
                 {"name": "Miecz energetyczny", "range": "", "attacks": 2, "ap": 2, "tags": ""},
                 {"name": "Rękawica energetyczna", "range": "", "attacks": 1, "ap": 2, "tags": "Deadly 3"},
                 {
-                    "name": "Piłorękawica",
+                    "name": "Rękawica z piłą",
                     "range": "",
                     "attacks": 1,
                     "ap": 3,
                     "tags": "Deadly 3, Seria",
                 },
-                {"name": "Ogryn-pałka", "range": "", "attacks": 3, "ap": 1, "tags": ""},
+                {"name": "Ciężka pałka", "range": "", "attacks": 3, "ap": 1, "tags": ""},
                 {"name": "Młot energetyczny", "range": "", "attacks": 1, "ap": 1, "tags": "Rozprysk 3"},
                 {"name": "Włócznia", "range": "", "attacks": 1, "ap": 0, "tags": "Impet"},
-                {"name": "Laspistol", "range": "12", "attacks": 1, "ap": 0, "tags": "Szturmowy"},
-                {"name": "Lasgun", "range": "24", "attacks": 1, "ap": 0, "tags": ""},
-                {"name": "Hellgun", "range": "24", "attacks": 1, "ap": 1, "tags": ""},
-                {"name": "Vollyegun", "range": "18", "attacks": 3, "ap": 1, "tags": ""},
-                {"name": "Lascanon", "range": "30", "attacks": 1, "ap": 2, "tags": "Deadly 3"},
-                {"name": "Multilaser", "range": "24", "attacks": 3, "ap": 1, "tags": ""},
-                {"name": "Meltagun", "range": "12", "attacks": 1, "ap": 3, "tags": "Deadly 3"},
+                {"name": "Pistolet laserowy", "range": "12", "attacks": 1, "ap": 0, "tags": "Szturmowy"},
+                {"name": "Karabin laserowy", "range": "24", "attacks": 1, "ap": 0, "tags": ""},
+                {"name": "Karabin laserowy dużej mocy", "range": "24", "attacks": 1, "ap": 1, "tags": ""},
+                {"name": "Karabin salwowy", "range": "18", "attacks": 3, "ap": 1, "tags": ""},
+                {"name": "Działo laserowe", "range": "30", "attacks": 1, "ap": 2, "tags": "Deadly 3"},
+                {"name": "Laser wielolufowy", "range": "24", "attacks": 3, "ap": 1, "tags": ""},
+                {"name": "Karabin termiczny", "range": "12", "attacks": 1, "ap": 3, "tags": "Deadly 3"},
                 {
-                    "name": "Bolt pistol",
+                    "name": "Pistolet rakietowy",
                     "range": "12",
                     "attacks": 2,
                     "ap": 1,
                     "tags": "Szturmowy, Brutalny, Seria",
                 },
                 {
-                    "name": "Lekki bolter",
+                    "name": "Lekki karabin rakietowy",
                     "range": "18",
                     "attacks": 2,
                     "ap": 1,
                     "tags": "Brutalny, Seria",
                 },
                 {
-                    "name": "Bolter",
+                    "name": "Karabin rakietowy",
                     "range": "24",
                     "attacks": 2,
                     "ap": 1,
                     "tags": "Brutalny, Seria",
                 },
                 {
-                    "name": "Ciężki bolter",
+                    "name": "Ciężki karabin rakietowy",
                     "range": "30",
                     "attacks": 4,
                     "ap": 1,
                     "tags": "Brutalny, Seria",
                 },
                 {
-                    "name": "Storm bolter",
+                    "name": "Szturmowy karabin rakietowy",
                     "range": "18",
                     "attacks": 3,
                     "ap": 1,
@@ -681,7 +685,7 @@ def init_db() -> None:
                     "tags": "Overcharge",
                 },
                 {
-                    "name": "Karbin plazmowy",
+                    "name": "Karabin plazmowy",
                     "range": "24",
                     "attacks": 1,
                     "ap": 3,
@@ -767,7 +771,7 @@ def init_db() -> None:
 
         if not session.execute(select(models.Army)).first():
             army = models.Army(
-                name="Siewcy Zagłady",
+                name="Regular Soldiers",
                 ruleset=ruleset,
                 owner_id=None,
                 armory=default_armory,
@@ -775,7 +779,12 @@ def init_db() -> None:
             session.add(army)
             session.flush()
 
-            rifle = session.execute(select(models.Weapon).where(models.Weapon.name == "Lasgun")).scalar_one()
+            # A pre-existing armory can still use the legacy rifle name.
+            rifle = session.execute(
+                select(models.Weapon)
+                .where(models.Weapon.name.in_(("Karabin laserowy", "Lasgun")))
+                .order_by(models.Weapon.id).limit(1)
+            ).scalar_one()
             sword = session.execute(select(models.Weapon).where(models.Weapon.name == "Miecz energetyczny")).scalar_one()
 
             unit1 = models.Unit(

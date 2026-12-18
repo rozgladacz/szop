@@ -8,12 +8,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from app import config, db, models
 from app.data.strategic_cards import (
     STRATEGIC_SUPPORTS,
     STRATEGIC_TASKS,
@@ -21,6 +24,34 @@ from app.data.strategic_cards import (
     TASKS_BY_SLUG,
 )
 from app.routers import rosters
+
+
+def test_offline_start_migrates_seed_and_preserves_cards_on_restart(tmp_path, monkeypatch):
+    url = f"sqlite:///{(tmp_path / 'szop.db').as_posix()}"
+    engine = create_engine(url)
+    monkeypatch.setattr(config, "PUBLIC_ORIGIN", "")
+    monkeypatch.setattr(db, "DB_URL", url)
+    monkeypatch.setattr(db, "engine", engine)
+    monkeypatch.setattr(db, "SessionLocal", sessionmaker(bind=engine))
+    try:
+        db.init_db()
+        # Reproduce the legacy layout even when the shipped starter is up to date.
+        with engine.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE rosters DROP COLUMN strategic_cards_json")
+        db.init_db()
+        with db.SessionLocal() as session:
+            roster = session.scalar(select(models.Roster).limit(1))
+            assert roster is not None
+            roster_id = roster.id
+            cards = json.dumps({"tasks": [STRATEGIC_TASKS[0].slug]})
+            roster.strategic_cards_json = cards
+            session.commit()
+
+        db.init_db()
+        with db.SessionLocal() as session:
+            assert session.get(models.Roster, roster_id).strategic_cards_json == cards
+    finally:
+        engine.dispose()
 
 
 # -----------------------------------------------------------------

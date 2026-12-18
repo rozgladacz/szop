@@ -13,4 +13,22 @@
   <li class="list-group-item">{{ t('Brak plików do pobrania.') }}</li>
 {% endfor %}
 </ul>
+<section class="mt-4">
+  <h2 class="h4">{{ t('Kalkulator offline') }}</h2>
+  <p>{{ t('Pobierz kod i zainstaluj SZOP na swoim komputerze. Po instalacji możesz korzystać z kalkulatora bez internetu.') }}</p>
+  <a class="btn btn-outline-primary" href="https://github.com/rozgladacz/szop" rel="noreferrer">{{ t('Kod i instrukcja instalacji na GitHubie') }}</a>
+</section>
+<section class="mt-4">
+  <h2 class="h4">{{ t('Licencje i kontakt') }}</h2>
+  <p>{{ t('Tekst zasad udostępniam na licencji') }}
+    <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/{{ 'deed.pl' if language == 'pl' else '' }}">CC BY-NC-SA 4.0</a>,
+    {{ t('a kod aplikacji na') }}
+    <a href="https://polyformproject.org/licenses/noncommercial/1.0.0">PolyForm Noncommercial 1.0.0</a>.</p>
+  <p>{{ t('Możesz swobodnie grać i niekomercyjnie modyfikować zasady i aplikację zgodnie z ich warunkami.') }}
+    {{ t('Jeżeli tworzysz coś nowego, chętnie się o tym dowiem, ale nie jest to obowiązkowe.') }}
+    {{ t('Jeżeli masz pomysł na zmiany, również daj znać!') }}</p>
+  <p>{{ t('Dziękuję również') }} <a href="https://www.onepagerules.com/">One Page Rules</a>
+    {{ t('za inspirację i dowód tego, że dobry system bitewny może być prosty.') }}</p>
+  <p><a href="/auth/contact">{{ t('Kontakt') }}</a></p>
+</section>
 {% endblock %}

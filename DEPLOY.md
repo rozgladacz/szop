@@ -59,7 +59,7 @@ REGISTRATION_OPEN=false
 
 Adres `172.30.30.10` jest przykładem. W repo `brama` przypisz adres Caddy w `services.caddy.networks.szop-edge.ipv4_address`. Sieć używana ze stałym adresem wymaga jawnej podsieci. Sprawdź członków sieci i adres Caddy przez `docker network inspect brama-szop`. Uvicorn 0.29.0 przyjmuje listę dokładnych adresów IP. Ogranicz zaufanie do nagłówków proxy do Caddy i zweryfikuj, że port aplikacji pozostaje niedostępny bezpośrednio z internetu. [Obsługa nagłówków proxy w Uvicorn 0.29.0](https://github.com/Kludex/uvicorn/blob/0.29.0/uvicorn/middleware/proxy_headers.py) · [Konfiguracja podsieci Docker](https://docs.docker.com/reference/cli/docker/network/create/#specify-advanced-options)
 
-Przed startem zweryfikuj konta w bazie przeznaczonej do publikacji. Jeśli administrator wymaga inicjalizacji lub rotacji hasła fabrycznego, ustaw na pierwszy start `INITIAL_ADMIN_PASSWORD` na losowe hasło o długości co najmniej 15 znaków. Zapisz je w menedżerze haseł i usuń zmienną po udanym starcie i sprawdzeniu logowania. Publiczny tryb odrzuca start z hasłem fabrycznym i wymaga ciasteczek Secure oraz skonfigurowanych hostów. Zmień także każde hasło odziedziczone ze śledzonej bazy startowej `seeds/szop.db.seed` lub przygotuj bazę demonstracyjną z tymi samymi katalogami gry i nowymi kontami. Przy rotacji po potencjalnym użyciu starego hasła wygeneruj też nowy `SECRET_KEY`, aby unieważnić stare ciasteczka sesji.
+Przed startem zweryfikuj konta w bazie przeznaczonej do publikacji. Jeśli administrator wymaga inicjalizacji lub rotacji hasła fabrycznego, ustaw na pierwszy start `INITIAL_ADMIN_PASSWORD` na losowe hasło o długości co najmniej 15 znaków. Zapisz je w menedżerze haseł i usuń zmienną po udanym starcie i sprawdzeniu logowania. Publiczny tryb odrzuca start z hasłem fabrycznym i wymaga ciasteczek Secure oraz skonfigurowanych hostów. Starsze wydania bazy startowej zawierały konta. Zmień odziedziczone hasła. Przy rotacji po potencjalnym użyciu starego hasła wygeneruj też nowy `SECRET_KEY`, aby unieważnić stare ciasteczka sesji.
 
 W publicznym bloku SZOP w Caddyfile ustaw ograniczenie ciała żądań. Poniższy fragment dopisz przed `reverse_proxy` i sprawdź przez `caddy validate` w repo `brama`. [Dokumentacja limitu ciała żądania w Caddy](https://caddyserver.com/docs/caddyfile/directives/request_body)
 
@@ -88,8 +88,30 @@ Wycena i zapis oddziału obsługują do 100 modeli oraz 1000 instancji wyposaże
 
 ### Otwarte ustalenia audytu
 
-- Zanim użyjesz dotychczasowej bazy do testów, zweryfikuj konta i prywatne rozpiski. Śledzona kopia startowa zawiera odziedziczone konto testowe i prywatne rekordy. Dla publicznego pokazu użyj osobnej bazy z zatwierdzonymi danymi gry oraz nowymi kontami.
+- Nowy plik `seeds/szop.db.seed` zawiera wyłącznie publiczny katalog i przykładowe patrole. Do nowego pokazu przygotuj osobną kopię tego pliku pod docelową nazwą bazy oraz ustaw `INITIAL_ADMIN_PASSWORD`. Tryb publiczny wymaga wcześniej przygotowanego pliku. Aktualizacja obrazu nie zastępuje istniejącej bazy ani nie usuwa dawnych kont.
 - Zweryfikuj na serwerze połączenie przez Caddy, zaufane IP proxy, limity ciała żądań i zakres zapisywanych logów.
+
+## Skrzynka kontaktowa i powiadomienia
+
+Gość lub zalogowany gracz może skorzystać z **Kontakt**. Przy zamkniętej rejestracji link jest również pod logowaniem. Administratorzy tej instalacji czytają i usuwają wpisy w **Użytkownicy → Wiadomości**. Odpowiadają poza SZOP. Adres lub nick podany przez nadawcę jest opcjonalny i nie potwierdza jego tożsamości. Nie przekazuj na tej podstawie haseł ani dostępu do istniejącego konta.
+
+Formularz przyjmuje do 320 znaków treści i 80 znaków danych do odpowiedzi. Ma podpis związany z sesją, okno 2 s – 15 min i ukryte pole dla botów. W jednym procesie obowiązuje limit 5 prób z sieci i 30 łącznie w oknie minutowym oraz 2 poprawnych zgłoszeń z sieci i 10 łącznie w oknie godzinnym. Restart zeruje te liczniki. Pojemność skrzynki wynosi 100 wpisów. Zadbaj o poprawny adres zaufanego proxy opisany wyżej.
+
+Plik `data/contact.sqlite3` jest oddzielny od bazy gry i jej automatycznych kopii. Chronić należy cały katalog `data`. Wiadomości są przechowywane jako zwykły tekst. Po 30 dniach usuwa je najbliższa kontrola skrzynki, otwarcie panelu wiadomości lub nowy zapis. Po odtworzeniu samej bazy gry treść skrzynki pozostaje bez zmian. Kopie całego wolumenu mogą przechowywać wiadomości dłużej.
+
+Powiadomienia są opcjonalne. W produkcyjnym `.env` z prawidłowym `PUBLIC_ORIGIN` ustaw wartości zgodnie z przykładem. Użyj dedykowanego konta SMTP lub hasła aplikacji. Nie zapisuj sekretów w repozytorium.
+
+```dotenv
+CONTACT_NOTIFY_TO=administrator@example.org
+CONTACT_SMTP_HOST=smtp.example.org
+CONTACT_SMTP_PORT=465
+CONTACT_SMTP_USER=szop@example.org
+CONTACT_SMTP_PASSWORD=<hasło aplikacji>
+```
+
+Port 465 używa TLS od początku połączenia, port 587 wymaga STARTTLS. Jeśli login SMTP nie jest adresem nadawcy, dodaj `CONTACT_SMTP_FROM`. Po zmianie ustawień odtwórz proces przez `docker compose up -d --force-recreate --no-deps szop-backup`. Bez Compose rolę harmonogramu pełni `python -m app.scripts.backup_loop` uruchomiony z tą samą konfiguracją i katalogiem danych. Sam serwer WWW nie wysyła poczty. Puste `CONTACT_NOTIFY_TO` wyłącza powiadomienia. Instalacja lokalna i tryb podglądu nie wysyłają poczty.
+
+Harmonogram sprawdza skrzynkę po starcie i co 15 minut. Wysyła liczbę nowych, nadal dostępnych wiadomości i link do panelu. Pomija treść i dane do odpowiedzi. Wpisy odebrane w trakcie wysyłki trafiają do następnego powiadomienia. Limit jednej próby na 24 godziny działa także po restarcie i po błędzie SMTP. Przy błędzie wpisy pozostają w kolejce. Szczegóły konfiguracji sprawdź w `.env`, a typ błędu w `docker compose logs szop-backup`.
 
 ## Dostęp lokalny
 

@@ -1,8 +1,7 @@
 """Daily SQLite backup scheduler intended to run as a sidecar container.
 
-Run with ``python -m app.scripts.backup_loop``. The loop sleeps until the next
-configured ``BACKUP_HOUR`` (local time), runs ``services.backup.create_backup``
-and then prunes files older than ``BACKUP_RETENTION_DAYS``.
+Run with ``python -m app.scripts.backup_loop``. Check the private inbox every
+15 minutes between daily backups at the configured local ``BACKUP_HOUR``.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 
 from ..config import BACKUP_HOUR, BACKUP_RETENTION_DAYS
-from ..services import backup
+from ..services import backup, contact_mail
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +52,10 @@ def main() -> None:
     while True:
         sleep_seconds = _seconds_until_next_run(datetime.now(), BACKUP_HOUR)
         logger.info("Następny backup za %.0f s.", sleep_seconds)
-        time.sleep(sleep_seconds)
+        deadline = time.monotonic() + sleep_seconds
+        while time.monotonic() < deadline:
+            contact_mail.check_inbox()
+            time.sleep(max(0, min(15 * 60, deadline - time.monotonic())))
         _run_once()
 
 

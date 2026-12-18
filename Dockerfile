@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Kopiowanie kodu aplikacji
 COPY app/ ./app/
 COPY seeds/ ./seeds/
+COPY LICENSE NOTICE ./
 
 # Entrypoint
 COPY scripts/docker-entrypoint.sh /entrypoint.sh
