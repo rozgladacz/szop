@@ -22,11 +22,5 @@
   },
   "order": {
     "tough_equivalent": 10
-  },
-  "warnings": {
-    "max_models": 21,
-    "min_unit_cost": 50,
-    "max_share": 0.35,
-    "heroes_per_points": 500
   }
 }

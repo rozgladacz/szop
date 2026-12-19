@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Annotated, Optional
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -42,6 +43,16 @@ from .services.costs.budget import UnitBudgetExceeded
 from .templating import Jinja2Templates
 
 logger = logging.getLogger(__name__)
+PUBLIC_RULEBOOKS = frozenset({"SZOP.pdf", "SZOP_EN.pdf"})
+
+
+class SZOPStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        parts = Path(path).parts
+        if config.PUBLIC_ORIGIN and parts and parts[0].casefold() == "docs":
+            if len(parts) != 2 or parts[1] not in PUBLIC_RULEBOOKS:
+                raise StarletteHTTPException(status_code=404)
+        return await super().get_response(path, scope)
 
 app = FastAPI(debug=DEBUG)
 
@@ -65,7 +76,7 @@ app.add_middleware(
     https_only=SESSION_HTTPS_ONLY,
     same_site="lax",
 )
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", SZOPStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
@@ -114,7 +125,13 @@ def change_language(
 @app.get('/downloads', response_class=HTMLResponse)
 def downloads(request: Request, current_user: Annotated[models.User | None, Depends(get_current_user(optional=True))]):
     folder = STATIC_DIR / 'docs'
-    files = sorted((p.name for p in folder.iterdir() if p.suffix.lower() == '.pdf' and p.is_file() and not p.is_symlink()), key=str.casefold) if folder.exists() else []
+    candidates = folder.iterdir() if folder.is_dir() else ()
+    files = sorted(
+        (path.name for path in candidates
+         if path.suffix.casefold() == '.pdf' and path.is_file() and not path.is_symlink()
+         and (not config.PUBLIC_ORIGIN or path.name in PUBLIC_RULEBOOKS)),
+        key=str.casefold,
+    )
     return templates.TemplateResponse('downloads.html', {'request': request, 'user': current_user, 'files': files})
 
 

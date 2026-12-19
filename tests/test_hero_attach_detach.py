@@ -154,6 +154,137 @@ def test_attach_hero_to_parent_sets_fk() -> None:
         session.close()
 
 
+def test_missing_group_cost_refreshes_both_members() -> None:
+    with _session() as session:
+        world = _base_world(session)
+        state = _roster_with(session, world, _hero_unit(session, world), _plain_unit(session, world))
+        state.hero_ru.parent_roster_unit_id = state.plain_ru.id
+        _, expected = rosters.costs.recalculate_roster_costs(state.roster)
+        state.hero_ru.cached_cost = None
+        state.plain_ru.cached_cost = 0
+
+        rosters.costs.ensure_cached_costs(state.roster.roster_units)
+
+        assert state.hero_ru.cached_cost == expected[state.hero_ru.id]
+        assert state.plain_ru.cached_cost == expected[state.plain_ru.id]
+
+
+def test_duplicate_attached_group_parent_gets_standalone_price() -> None:
+    with _session() as session:
+        world = _base_world(session)
+        state = _roster_with(session, world, _hero_unit(session, world), _plain_unit(session, world))
+        state.hero_ru.parent_roster_unit_id = state.plain_ru.id
+        rosters.costs.recalculate_roster_costs(state.roster)
+        standalone = rosters.costs.roster_unit_cost(state.plain_ru)
+        assert state.plain_ru.cached_cost != standalone
+
+        response = rosters.duplicate_roster_unit(
+            state.roster.id, state.plain_ru.id, db=session, current_user=world.user,
+        )
+        clone_id = int(response.headers['location'].split('selected=')[1])
+        clone = session.get(models.RosterUnit, clone_id)
+
+        assert clone.parent_roster_unit_id is None
+        assert clone.cached_cost == standalone
+
+
+@pytest.mark.parametrize('delete_parent', [True, False])
+def test_delete_group_member_reprices_the_survivor(delete_parent: bool) -> None:
+    with _session() as session:
+        world = _base_world(session)
+        state = _roster_with(session, world, _hero_unit(session, world), _plain_unit(session, world))
+        state.hero_ru.parent_roster_unit_id = state.plain_ru.id
+        rosters.costs.recalculate_roster_costs(state.roster)
+        removed, survivor = (state.plain_ru, state.hero_ru) if delete_parent else (state.hero_ru, state.plain_ru)
+        expected = rosters.costs.roster_unit_cost(survivor)
+        removed_id = removed.id
+
+        data = _payload(rosters.delete_roster_unit(
+            state.roster.id, removed_id, request=SimpleNamespace(headers={'accept': 'application/json'}),
+            db=session, current_user=world.user,
+        ))
+
+        assert data == {'deleted_roster_unit_id': removed_id, 'total_cost': expected, 'refresh_roster': True}
+        assert session.get(models.RosterUnit, removed_id) is None
+        assert survivor.cached_cost == expected
+        assert survivor.parent_roster_unit_id is None
+
+
+def test_price_migration_preserves_a_legacy_roster_over_budget(caplog) -> None:
+    from app.services.costs.budget import MAX_UNIT_MODELS
+    from app.services.costs.migration import refresh_v2_prices
+
+    with _session() as session:
+        world = _base_world(session)
+        hero, plain = _hero_unit(session, world), _plain_unit(session, world)
+        valid = _roster_with(session, world, hero, plain)
+        legacy = _roster_with(session, world, hero, plain)
+        legacy.plain_ru.count = MAX_UNIT_MODELS + 1
+        legacy.hero_ru.cached_cost = legacy.plain_ru.cached_cost = 7
+        session.commit()
+
+        assert refresh_v2_prices(session)
+        session.commit()
+
+        assert valid.plain_ru.cached_cost == rosters.costs.roster_unit_cost(valid.plain_ru)
+        assert legacy.plain_ru.count == MAX_UNIT_MODELS + 1
+        assert legacy.hero_ru.cached_cost == legacy.plain_ru.cached_cost == 7
+        assert 'Kept previous prices for roster' in caplog.text
+        assert not refresh_v2_prices(session)
+
+
+def test_passive_quote_delta_includes_its_effect_on_the_attached_group() -> None:
+    with _session() as session:
+        world = _base_world(session)
+        state = _roster_with(session, world, _hero_unit(session, world), _plain_unit(session, world))
+        state.hero_ru.parent_roster_unit_id = state.plain_ru.id
+        state.hero_ru.unit.flags = 'Niewrażliwy'
+
+        totals = []
+        parent_costs = []
+        for enabled in (0, 1):
+            state.hero_ru.extra_weapons_json = json.dumps({'passive': {'niewrazliwy': enabled}})
+            session.flush()
+            parent = _payload(rosters.quote_roster_unit(
+                state.roster.id, state.plain_ru.id, payload={'include_item_costs': False},
+                db=session, current_user=world.user,
+            ))
+            hero = _payload(rosters.quote_roster_unit(
+                state.roster.id, state.hero_ru.id, payload={}, db=session, current_user=world.user,
+            ))
+            parent_costs.append(parent['selected_total'])
+            totals.append(parent['selected_total'] + hero['selected_total'])
+
+        assert parent_costs[1] > parent_costs[0]
+        assert hero['item_costs']['passive_deltas']['niewrazliwy'] == pytest.approx(totals[1] - totals[0])
+
+
+def test_collection_composition_preserves_an_explicitly_unequipped_model() -> None:
+    with _session() as session:
+        world = _base_world(session)
+        unit = _plain_unit(session, world)
+        state = _roster_with(session, world, _hero_unit(session, world), unit)
+        owned = models.CollectionModel(owner=world.user, unit=unit, count=3, loadout_json='{}')
+        session.add(owned)
+        session.flush()
+        selection = json.dumps([{'id': owned.id, 'qty': 3}])
+
+        rosters.update_roster_unit(
+            state.roster.id, state.plain_ru.id, request=SimpleNamespace(headers={}),
+            count=3, composed_models_json=selection, loadout_json='{}', custom_name=None,
+            db=session, current_user=world.user,
+        )
+        quote = _payload(rosters.quote_roster_unit(
+            state.roster.id, state.plain_ru.id, payload={}, db=session, current_user=world.user,
+        ))
+        export = rosters._roster_unit_export_data(state.plain_ru)
+
+        assert state.plain_ru.composed_models_json == selection
+        assert quote['components']['weapon'] == 0
+        assert export['weapon_details'] == []
+        assert state.plain_ru.cached_cost == quote['selected_total'] == export['total_cost']
+
+
 # ---------------------------------------------------------------------------
 # Attach validation errors
 # ---------------------------------------------------------------------------
@@ -347,70 +478,38 @@ def test_detach_already_standalone_is_idempotent() -> None:
 # Shared classification via _classification_map
 # ---------------------------------------------------------------------------
 
-def test_classification_map_groups_hero_totals_with_parent(monkeypatch) -> None:
-    """Hero + attached parent share the Wojownik/Strzelec decision.
-    The role totals are summed; the group-level winner is applied to both."""
-    hero_unit_obj = SimpleNamespace(
-        id=1, typical_models=1, flags=None, weapon_links=[], abilities=[],
-        default_weapon=None, army=None,
-    )
-    parent_unit_obj = SimpleNamespace(
-        id=2, typical_models=5, flags=None, weapon_links=[], abilities=[],
-        default_weapon=None, army=None,
-    )
-    # hero solo: warrior=5, shooter=0 → would be wojownik on its own
-    # parent solo: warrior=0, shooter=20 → would be strzelec on its own
-    # combined: warrior=5, shooter=20 → strzelec wins for both
-    hero_ru = SimpleNamespace(
-        id=10, unit=hero_unit_obj, count=1, parent_roster_unit_id=20,
-        extra_weapons_json=None,
-    )
-    parent_ru = SimpleNamespace(
-        id=20, unit=parent_unit_obj, count=5, parent_roster_unit_id=None,
-        extra_weapons_json=None,
+def _classification_unit(unit_id: int, weapon_range: str):
+    weapon = models.Weapon(id=unit_id, range=weapon_range, attacks=1, ap=0)
+    return SimpleNamespace(
+        id=unit_id, quality=4, defense=4, toughness=1, flags=None, army=None,
+        abilities=[], weapon_links=[], default_weapon=weapon, default_weapon_id=weapon.id,
     )
 
-    def _fake_quote(roster_unit, loadout=None, include_item_costs=False):
-        if roster_unit.id == 10:
-            return {"warrior_total": 5.0, "shooter_total": 0.0}
-        return {"warrior_total": 0.0, "shooter_total": 20.0}
 
-    monkeypatch.setattr(rosters, "_internal_roster_unit_quote", _fake_quote)
-
-    classifications, _ = rosters._classification_map(
-        [hero_ru, parent_ru],  # type: ignore[arg-type]
-        {10: {}, 20: {}},
+def test_classification_map_groups_hero_totals_with_parent() -> None:
+    hero = SimpleNamespace(
+        id=10, unit=_classification_unit(1, ""), count=1, parent_roster_unit_id=20,
+    )
+    parent = SimpleNamespace(
+        id=20, unit=_classification_unit(2, '24"'), count=5, parent_roster_unit_id=None,
     )
 
-    assert classifications[10] is not None
-    assert classifications[20] is not None
-    assert classifications[10]["slug"] == "strzelec"
-    assert classifications[20]["slug"] == "strzelec"
+    classifications, totals = rosters._classification_map([hero, parent], {10: {}, 20: {}})
+
+    assert classifications[10]["slug"] == classifications[20]["slug"] == "strzelec"
+    assert totals[10]["wojownik"] > totals[10]["strzelec"]
+    assert totals[20]["strzelec"] > totals[20]["wojownik"]
 
 
-def test_classification_map_lone_hero_uses_own_totals(monkeypatch) -> None:
-    """An unattached hero is classified by its own role totals alone."""
-    hero_unit_obj = SimpleNamespace(
-        id=1, typical_models=1, flags=None, weapon_links=[], abilities=[],
-        default_weapon=None, army=None,
-    )
-    hero_ru = SimpleNamespace(
-        id=10, unit=hero_unit_obj, count=1, parent_roster_unit_id=None,
-        extra_weapons_json=None,
+def test_classification_map_lone_hero_uses_own_totals() -> None:
+    hero = SimpleNamespace(
+        id=10, unit=_classification_unit(1, ""), count=1, parent_roster_unit_id=None,
     )
 
-    def _fake_quote(roster_unit, loadout=None, include_item_costs=False):
-        return {"warrior_total": 15.0, "shooter_total": 3.0}
+    classifications, totals = rosters._classification_map([hero], {10: {}})
 
-    monkeypatch.setattr(rosters, "_internal_roster_unit_quote", _fake_quote)
-
-    classifications, _ = rosters._classification_map(
-        [hero_ru],  # type: ignore[arg-type]
-        {10: {}},
-    )
-
-    assert classifications[10] is not None
     assert classifications[10]["slug"] == "wojownik"
+    assert totals[10]["wojownik"] > totals[10]["strzelec"]
 
 
 # ---------------------------------------------------------------------------

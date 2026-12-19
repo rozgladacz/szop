@@ -1,514 +1,278 @@
-"""Role-based cost classification and totals.
-
-Extracted from ``_engine.py`` Section 9 (ROLE CLASSIFICATION & TOTALS).
-
-``roster_unit_role_totals`` computes per-model cost for a roster unit under
-both role variants (wojownik / strzelec) and returns both values so the caller
-can pick the one that produces the cheaper (or more appropriate) total.
-
-Design notes
-------------
-- The function contains several tightly-coupled inner helpers (closures) that
-  share local state (passive_state, model counts, precomputed maps).  They are
-  intentionally left as closures rather than extracted further to avoid
-  threading ~15 arguments through a call chain.
-- Two inner caches (``_passive_entries_cache``, ``_ability_cost_map_cache``)
-  are keyed by a sorted-tuple of trait strings so the warrior/strzelec
-  invocations share computed results when the only difference between their
-  trait lists is the role slug itself.
-- ``_roster_unit_classification`` (a tiny pure helper) stays in ``_engine.py``
-  because ``calculate_roster_unit_quote`` (Section 8, still in ``_engine.py``)
-  calls it directly, and moving it here would create an import of a tiny
-  two-line function — not worth the churn until Section 8 is extracted.
-
-Monkeypatching note: tests that patch ``costs._engine.compute_passive_state``
-or ``costs._engine.ability_cost_from_name`` will NOT affect calls inside this
-module (those resolve via this module's globals).  After this extraction,
-patch ``costs.role_totals.compute_passive_state`` etc. if you need to intercept
-calls from inside ``roster_unit_role_totals``.  Calls originating from
-``calculate_roster_unit_quote`` (still in ``_engine.py``) are unaffected.
-"""
+"""Per-model v2 cost inputs and shared oddzial pricing."""
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections import Counter
+from typing import Any, NamedTuple, Sequence
 
-from ... import models
-from ..utils import ARMY_RULE_OFF_PREFIX
-from ._engine import ROLE_SLUGS, PassiveState
-from .abilities import _transport_cost, ability_cost_components_from_name, base_model_cost
+from ._engine import _roster_unit_classification
+from .abilities import base_model_pricing
 from .budget import loadout_instance_count, require_equipment_count, require_model_count
-from .passive_state import (
-    _active_traits_from_payload,
-    _ensure_extra_data,
-    _passive_flag_maps,
-    compute_passive_state,
-    normalize_roster_unit_count,
-)
-from .primitives import (
-    _strip_role_traits,
-    _with_role_trait,
-    ability_identifier,
-    extract_number,
-    normalize_name,
-)
-from .crowding import (
-    crowded_melee_total,
-    melee_crowding_factors,
-    melee_vector_from_counts,
-)
+from .crowding import melee_crowding_factors
+from .passive_state import _ensure_extra_data, compute_passive_state, normalize_roster_unit_count
+from .primitives import _strip_role_traits, ability_identifier
 from .unit_helpers import (
-    _ability_link_is_default,
+    _ability_link_value,
     ability_cost,
     ability_link_loadout_key,
+    normalize_roster_unit_loadout,
     unit_default_weapons,
 )
 from .weapons import weapon_cost_components
 
 
-def roster_unit_role_totals(
-    roster_unit: models.RosterUnit,
-    payload: dict[str, dict[str, int]] | None = None,
+class ModelCost(NamedTuple):
+    categories: tuple[float, float, float, float, float]
+    effective_toughness: float
+    morale: float
+
+
+class MemberCost(NamedTuple):
+    base: float
+    melee: float
+    ranged: float
+    active: float
+    aura: float
+    melee_saving: float
+    warrior_balance: tuple[bool, bool] = (False, False)
+    shooter_balance: tuple[bool, bool] = (False, False)
+
+    def total(self, role: str) -> float:
+        return round(self.base + self.active + self.aura + self.weapon_cost(role), 2)
+
+    def weapon_cost(self, role: str) -> float:
+        return self.melee + self.ranged + (self.melee if role == "wojownik" else self.ranged)
+
+    def weapon_balance(self, role: str) -> dict[str, bool]:
+        under, over = self.warrior_balance if role == "wojownik" else self.shooter_balance
+        return {"under": under, "over": over}
+
+
+class RosterGroupPrice(NamedTuple):
+    role: str
+    member: MemberCost
+    warrior_group_total: float
+    shooter_group_total: float
+    models: Sequence[Sequence[ModelCost]]
+    member_index: int
+    base_size: str | None
+
+
+def unit_cost_models(
+    unit: Any,
+    loadout: dict[str, Any],
+    count: int,
     *,
-    _passive_state: PassiveState | None = None,
+    passive_state: Any = None,
+    model_loadouts: Sequence[dict[str, Any]] | None = None,
+) -> list[ModelCost]:
+    """Build raw cost categories, before crowding, group bonuses and role."""
+    if unit is None or count <= 0:
+        return []
+    require_model_count(count)
+    mode_total = loadout.get("mode") == "total"
+    passive_state = passive_state if passive_state is not None else compute_passive_state(unit, loadout)
+    traits = _strip_role_traits(passive_state.traits)
+    known_passives = {ability_identifier(entry.get("slug")) for entry in passive_state.payload}
+    ability_links = {}
+    mobility = []
+    for link in getattr(unit, "abilities", ()) or ():
+        ability = getattr(link, "ability", None)
+        if ability is None:
+            continue
+        name = getattr(ability, "name", "") or ""
+        slug = ability_identifier(getattr(ability, "slug", None) or name)
+        key = ability_link_loadout_key(link)
+        if ability.type == "passive":
+            if slug and slug not in known_passives:
+                value = _ability_link_value(link)
+                traits.append(f"{slug}({value})" if value is not None else name)
+                known_passives.add(slug)
+            continue
+        ability_links[key] = link
+        if key in loadout.get(ability.type, {}) and loadout[ability.type][key] > 0:
+            mobility.append(slug)
+
+    base, morale, toughness = base_model_pricing(
+        unit.quality, unit.defense, unit.toughness, traits, mobility=mobility
+    )
+    weapons = {
+        str(link.weapon_id): link.weapon
+        for link in getattr(unit, "weapon_links", ()) or ()
+        if link.weapon_id is not None and link.weapon is not None
+    }
+    default_weapon = getattr(unit, "default_weapon", None)
+    if default_weapon is not None and getattr(unit, "default_weapon_id", None) is not None:
+        weapons.setdefault(str(unit.default_weapon_id), default_weapon)
+    counts = loadout["weapons"]
+    active_counts = loadout["active"]
+    aura_counts = loadout["aura"]
+    require_equipment_count(loadout_instance_count(
+        counts.values(), active_counts.values(), aura_counts.values(),
+        multiplier=1 if mode_total else count,
+    ))
+
+    weapon_costs: dict[str, tuple[float, float]] = {}
+    ability_costs: dict[str, float] = {}
+
+    def weapon_values(key: str) -> tuple[float, float]:
+        if key not in weapon_costs:
+            weapon = weapons.get(key.split(":", 1)[0])
+            components = weapon_cost_components(weapon, unit.quality, traits) if weapon is not None else {}
+            weapon_costs[key] = (components.get("melee", 0.0), components.get("ranged", 0.0))
+        return weapon_costs[key]
+
+    def ability_value(key: str) -> float:
+        if key not in ability_costs:
+            link = ability_links.get(key)
+            ability_costs[key] = ability_cost(link, traits, toughness=unit.toughness) if link is not None else 0.0
+        return ability_costs[key]
+
+    def equipment_value(items: dict[str, int]) -> tuple[float, float]:
+        melee = ranged = 0.0
+        for key, quantity in items.items():
+            melee_price, ranged_price = weapon_values(key)
+            melee += melee_price * quantity
+            ranged += ranged_price * quantity
+        return melee, ranged
+
+    # An explicitly composed empty loadout remains empty. A regular unit
+    # without a weapon selection receives its default armament per model.
+    composed = model_loadouts is not None and len(model_loadouts) == count and mode_total
+    if composed:
+        for section in ("weapons", "active", "aura"):
+            aggregate: Counter[str] = Counter()
+            for model in model_loadouts:
+                if not isinstance(model, dict) or not isinstance(model.get(section), dict):
+                    composed = False
+                    break
+                quantities = model[section]
+                if any(type(value) is not int or value < 0 for value in quantities.values()):
+                    composed = False
+                    break
+                aggregate.update(quantities)
+            if not composed or aggregate != Counter(loadout[section]):
+                composed = False
+                break
+    defaults = unit_default_weapons(unit) if not counts and not composed else []
+    if defaults:
+        require_equipment_count((len(defaults) * count) + loadout_instance_count(
+            (), active_counts.values(), aura_counts.values(), multiplier=1 if mode_total else count,
+        ))
+    default_melee = default_ranged = 0.0
+    for weapon in defaults:
+        components = weapon_cost_components(weapon, unit.quality, traits)
+        default_melee += components["melee"]
+        default_ranged += components["ranged"]
+
+    if composed:
+        rows = []
+        for model in model_loadouts:
+            melee, ranged = equipment_value(model.get("weapons", {}))
+            active = sum(ability_value(k) * n for k, n in model.get("active", {}).items())
+            aura = sum(ability_value(k) * n for k, n in model.get("aura", {}).items())
+            rows.append(ModelCost((base, melee, ranged, active, aura), toughness, morale))
+        return rows
+
+    if not mode_total and "masywny" not in traits:
+        melee, ranged = equipment_value(counts)
+        active = sum(ability_value(k) * n for k, n in active_counts.items())
+        aura = sum(ability_value(k) * n for k, n in aura_counts.items())
+        return [ModelCost((base, melee + default_melee, ranged + default_ranged, active, aura), toughness, morale)] * count
+
+    rows = [[base, default_melee, default_ranged, 0.0, 0.0] for _ in range(count)]
+    if mode_total:
+        instances = [
+            (key, *weapon_values(key))
+            for key, quantity in counts.items() for _ in range(quantity)
+        ]
+        instances.sort(key=lambda item: (-(item[1] + item[2]), item[0]))
+        for index, (_, melee, ranged) in enumerate(instances):
+            rows[index % count][1] += melee
+            rows[index % count][2] += ranged
+    else:
+        melee, ranged = equipment_value(counts)
+        for row in rows:
+            row[1] += melee
+            row[2] += ranged
+
+    for column, items in ((3, active_counts), (4, aura_counts)):
+        instances = sorted(
+            (ability_value(key) for key, quantity in items.items() for _ in range(quantity)),
+            reverse=True,
+        )
+        for index, cost in enumerate(instances):
+            rows[index % count][column] += cost
+    return [ModelCost(tuple(row), toughness, morale) for row in rows]
+
+
+def price_cost_group(
+    groups: Sequence[Sequence[ModelCost]],
+    base_size: str | None,
+    *,
+    fallback: str = "wojownik",
+    melee_factors: Sequence[float] | None = None,
+) -> tuple[str, list[MemberCost]]:
+    """Apply one group premium and one set of bases before choosing the role."""
+    models = [model for group in groups for model in group]
+    if not models:
+        return fallback, [MemberCost(0, 0, 0, 0, 0, 0) for _ in groups]
+    premium = sum(model.effective_toughness for model in models) / 100
+    highest = [
+        max(range(len(models)), key=lambda index: models[index].categories[column])
+        for column in range(5)
+    ]
+    if melee_factors is None:
+        melee_factors = melee_crowding_factors(
+            [model.categories[1] for model in models], base_size
+        )
+    members = []
+    melee_total = ranged_total = 0.0
+    index = 0
+    for group in groups:
+        totals = [0.0] * 5
+        melee_saving = 0.0
+        warrior_under = warrior_over = shooter_under = shooter_over = False
+        for model in group:
+            adjusted = [
+                cost + (cost * premium if highest[column] == index else 0.0)
+                for column, cost in enumerate(model.categories)
+            ]
+            full_melee = adjusted[1]
+            adjusted[1] *= melee_factors[index]
+            melee_total += adjusted[1]
+            ranged_total += adjusted[2]
+            melee_saving += (full_melee - adjusted[1]) * model.morale
+            melee, ranged = adjusted[1] * model.morale, adjusted[2] * model.morale
+            lower = 5 * model.effective_toughness
+            upper = 25 * model.effective_toughness
+            warrior_weapon, shooter_weapon = 2 * melee + ranged, melee + 2 * ranged
+            warrior_under |= warrior_weapon < lower
+            warrior_over |= warrior_weapon > upper
+            shooter_under |= shooter_weapon < lower
+            shooter_over |= shooter_weapon > upper
+            for column, cost in enumerate(adjusted):
+                totals[column] += cost * model.morale
+            index += 1
+        members.append(MemberCost(
+            *totals, melee_saving, (warrior_under, warrior_over), (shooter_under, shooter_over),
+        ))
+    return _roster_unit_classification(melee_total, ranged_total, fallback=fallback), members
+
+
+def roster_unit_role_totals(
+    roster_unit: Any,
+    payload: dict[str, Any] | None = None,
+    *,
+    _passive_state: Any = None,
     melee_factors: Sequence[float] | None = None,
 ) -> dict[str, float]:
-    """Return totals for both role variants for one roster unit.
-
-    ``roster_unit.count`` is normalized through :func:`normalize_roster_unit_count`.
-    Values less than or equal to zero (or unparsable values) return
-    zero totals for both roles.
-
-    ``_passive_state`` — optional pre-computed result of ``compute_passive_state``.
-    When provided, avoids the redundant second call to ``compute_passive_state``
-    (e.g. when the caller already computed it).
-
-    ``melee_factors`` — optional pre-computed melee crowding multipliers
-    (see costs/crowding.py), one per model, aligned to this unit's own
-    per-model melee vector (length must equal the unit's normalized
-    ``count``). When omitted, factors are self-computed from this unit's
-    OWN vector and ``unit.base_size`` — correct for a standalone unit. Group
-    classification (base unit + attached heroes, see rosters.py's
-    ``_classification_map``) pools melee vectors across the group before
-    ranking and passes each member's slice of the pooled factors here, so
-    the base_size limits apply to the group as a whole rather than each
-    member in isolation.
-    """
     unit = getattr(roster_unit, "unit", None)
-    if unit is None:
+    count = normalize_roster_unit_count(getattr(roster_unit, "count", 0), default=0)
+    if unit is None or count <= 0:
         return {"wojownik": 0.0, "strzelec": 0.0}
-    model_count = normalize_roster_unit_count(getattr(roster_unit, "count", 0), default=0)
-    if model_count <= 0:
-        return {"wojownik": 0.0, "strzelec": 0.0}
-    require_model_count(model_count)
-
-    extra_data = (
-        payload
-        if isinstance(payload, dict)
-        else _ensure_extra_data(getattr(roster_unit, "extra_weapons_json", None))
-    ) or {}
-    raw_data: dict[str, Any] = extra_data if isinstance(extra_data, dict) else {}
-
-    mode_value = raw_data.get("mode")
-    loadout_mode: str | None = mode_value if isinstance(mode_value, str) else None
-
-    passive_state = _passive_state if _passive_state is not None else compute_passive_state(unit, raw_data)
-    base_traits = _strip_role_traits(passive_state.traits)
-    default_traits_full = _active_traits_from_payload(passive_state.payload, {})
-    default_base_traits = _strip_role_traits(default_traits_full)
-    default_weapons = unit_default_weapons(unit)
-    has_massive_trait = any(
-        ability_identifier(trait) == "masywny" for trait in base_traits
-    )
-
-    def _parse_counts(section: str, *, full_key: bool = False) -> dict[Any, int]:
-        # ``full_key=True`` keeps the raw "ability_id:value" loadout key intact
-        # instead of truncating to the bare ability id. Several UnitAbility
-        # links (e.g. multiple "Aura: X" selections on one unit) can share the
-        # same generic ability id — truncating would collapse them onto one
-        # dict slot and silently drop all but one selection's count.
-        raw_section = raw_data.get(section)
-        result: dict[Any, int] = {}
-        if isinstance(raw_section, dict):
-            items = raw_section.items()
-        elif isinstance(raw_section, list):
-            temp: list[tuple[Any, Any]] = []
-            for entry in raw_section:
-                if not isinstance(entry, dict):
-                    continue
-                entry_id = (
-                    entry.get("loadout_key")
-                    or entry.get("key")
-                    or entry.get("id")
-                    or entry.get("weapon_id")
-                    or entry.get("ability_id")
-                )
-                if entry_id is None:
-                    continue
-                temp.append((entry_id, entry.get("per_model") or entry.get("count") or 0))
-            items = temp
-        else:
-            items = []
-        for raw_id, raw_value in items:
-            raw_id_str = str(raw_id)
-            if full_key:
-                parsed_id: Any = raw_id_str
-            else:
-                base_id = raw_id_str.split(":", 1)[0]
-                try:
-                    parsed_id = int(base_id)
-                except (TypeError, ValueError):
-                    try:
-                        parsed_id = int(float(base_id))
-                    except (TypeError, ValueError, OverflowError):
-                        continue
-            try:
-                parsed_value = int(raw_value)
-            except (TypeError, ValueError, OverflowError):
-                try:
-                    parsed_value = int(float(raw_value))
-                except (TypeError, ValueError, OverflowError):
-                    parsed_value = 0
-            if parsed_value < 0:
-                parsed_value = 0
-            result[parsed_id] = parsed_value
-        return result
-
-    weapons_counts = _parse_counts("weapons")
-    active_counts = _parse_counts("active", full_key=True)
-    aura_counts = _parse_counts("aura", full_key=True)
-    passive_counts = passive_state.counts
-
-    total_mode = loadout_mode == "total"
-    require_equipment_count(loadout_instance_count(
-        weapons_counts.values(), active_counts.values(), aura_counts.values(),
-        multiplier=1 if total_mode else model_count,
-    ))
-    ability_multiplier = 1 if has_massive_trait else model_count
-
-    def _to_total(value: int, *, ability: bool = False) -> int:
-        safe_value = max(int(value), 0)
-        if total_mode:
-            return safe_value
-        multiplier = ability_multiplier if ability else model_count
-        return safe_value * multiplier
-
-    def _weapon_components_map(current_traits: Sequence[str]) -> dict[int, dict[str, float]]:
-        results: dict[int, dict[str, float]] = {}
-        links = getattr(unit, "weapon_links", None) or []
-        for link in links:
-            weapon = link.weapon
-            if not weapon or link.weapon_id is None:
-                continue
-            if link.weapon_id in results:
-                continue
-            results[link.weapon_id] = weapon_cost_components(
-                weapon,
-                unit.quality,
-                current_traits,
-            )
-        if unit.default_weapon and unit.default_weapon_id is not None:
-            weapon_id = unit.default_weapon_id
-            if weapon_id not in results:
-                results[weapon_id] = weapon_cost_components(
-                    unit.default_weapon,
-                    unit.quality,
-                    current_traits,
-                )
-        return results
-
-    def _aggregate_ranged_total(
-        components_map: Mapping[int, Mapping[str, float]],
-    ) -> float:
-        # Melee is intentionally NOT aggregated here -- the crowding-adjusted
-        # melee contribution comes from _melee_effective (computed once,
-        # role-independent, below) instead of a raw per-weapon sum.
-        ranged_total = 0.0
-        for weapon_id, stored_count in weapons_counts.items():
-            components = components_map.get(weapon_id)
-            if components is None:
-                continue
-            selected_count = _to_total(stored_count)
-            if selected_count <= 0:
-                continue
-            ranged_total += float(components.get("ranged") or 0.0) * selected_count
-        return round(ranged_total, 2)
-
-    # Memoize per (sorted traits) — _passive_entries does an expensive
-    # ability_cost_components_from_name call per passive (~0.5-2ms each).
-    # warrior/strzelec usually differ by exactly one trait, so the inputs to
-    # most ability cost computations are identical → cache hit on the second
-    # role.  Cleared at end of roster_unit_role_totals via local closure.
-    _passive_entries_cache: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-
-    def _passive_entries(current_traits: Sequence[str]) -> list[dict[str, Any]]:
-        key = tuple(sorted(str(t) for t in current_traits))
-        cached = _passive_entries_cache.get(key)
-        if cached is not None:
-            return cached
-        entries: list[dict[str, Any]] = []
-        for entry in passive_state.payload:
-            slug = str(entry.get("slug") or "").strip()
-            if not slug or slug in ROLE_SLUGS or slug.startswith(ARMY_RULE_OFF_PREFIX):
-                continue
-            label = entry.get("label") or slug
-            value = entry.get("value")
-            default_count = int(entry.get("default_count") or 0)
-            components = ability_cost_components_from_name(
-                label or slug,
-                value,
-                current_traits,
-                toughness=unit.toughness,
-                quality=unit.quality,
-                defense=unit.defense,
-                weapons=default_weapons,
-            )
-            entries.append(
-                {
-                    "slug": slug,
-                    "label": label,
-                    "value": value,
-                    "default_count": default_count,
-                    "cost": float(components.base),
-                }
-            )
-        _passive_entries_cache[key] = entries
-        return entries
-
-    passive_defaults, _ = _passive_flag_maps(passive_state)
-
-    def _passive_default_flag(name: str | None) -> int | None:
-        for key in (ability_identifier(name), normalize_name(name)):
-            if key and key in passive_defaults:
-                return passive_defaults[key]
-        return None
-
-    # Pre-sort and pre-filter ability links ONCE — used by every
-    # _ability_cost_map invocation and several role-independent loops below.
-    _sorted_ability_links: list[models.UnitAbility] = [
-        link for link in getattr(unit, "abilities", []) if link.ability
-    ]
-    _sorted_ability_links.sort(
-        key=lambda link: (
-            getattr(link, "position", 0),
-            getattr(link, "id", 0) or 0,
-        )
-    )
-
-    # Role-independent precompute (was previously rebuilt twice — once per
-    # warrior/strzelec invocation of _compute_total — with an O(N²) inner
-    # `next(...)` lookup per ability that hammered profiles on units with
-    # many abilities).  Replaces `ability_id_to_ident` + the `next(...)` link
-    # lookup loop inside _compute_total.
-    _ability_id_to_ident: dict[int, str] = {}
-    _link_by_ability_id: dict[int, models.UnitAbility] = {}
-    _base_active_set_precomputed: set[str] = set()
-    for _link in _sorted_ability_links:
-        _ability = _link.ability
-        _ability_id_raw = getattr(_ability, "id", None)
-        if _ability_id_raw is None:
-            continue
-        _ability_id_int = int(_ability_id_raw)
-        _link_by_ability_id[_ability_id_int] = _link
-        _ident = ability_identifier(getattr(_ability, "slug", None) or _ability.name)
-        if not _ident:
-            continue
-        _ability_id_to_ident[_ability_id_int] = _ident
-        if _ability_link_is_default(_link):
-            _base_active_set_precomputed.add(_ident)
-
-    # Memoized like _passive_entries — same trait-fingerprint key.
-    _ability_cost_map_cache: dict[
-        tuple[str, ...], tuple[dict[str, float], float, float]
-    ] = {}
-
-    def _ability_cost_map(
-        current_traits: Sequence[str],
-    ) -> tuple[dict[str, float], float, float]:
-        key = tuple(sorted(str(t) for t in current_traits))
-        cached = _ability_cost_map_cache.get(key)
-        if cached is not None:
-            return cached
-        # Keyed by the per-link loadout key (not the bare ability id) — several
-        # links (e.g. multiple "Aura: X" choices) can share one ability id.
-        ability_map: dict[str, float] = {}
-        passive_total = 0.0
-        active_total = 0.0
-        for link in _sorted_ability_links:
-            ability = link.ability
-            cost_value = ability_cost(
-                link,
-                current_traits,
-                toughness=unit.toughness,
-            )
-            if ability.type == "passive":
-                default_flag = _passive_default_flag(ability.name)
-                if default_flag is None or default_flag > 0:
-                    passive_total += cost_value
-            else:
-                ability_map[ability_link_loadout_key(link)] = cost_value
-                active_total += cost_value
-        result = (ability_map, passive_total, active_total)
-        _ability_cost_map_cache[key] = result
-        return result
-
-    # Pre-compute weapon components once (role-independent: role slug is stripped)
-    _shared_weapon_components = _weapon_components_map(base_traits)
-
-    # Melee crowding discount (base_size) — role-independent (same weapon
-    # selection for both wojownik/strzelec), computed once. Reuses
-    # _shared_weapon_components's already-computed melee costs, no extra
-    # weapon_cost_components calls. See costs/crowding.py.
-    _melee_cost_by_weapon = {
-        wid: float(components.get("melee") or 0.0)
-        for wid, components in _shared_weapon_components.items()
-    }
-    _melee_vector = melee_vector_from_counts(
-        weapons_counts, _melee_cost_by_weapon, model_count, mode_total=total_mode
-    )
-    _resolved_melee_factors = (
-        melee_factors
-        if melee_factors is not None
-        else melee_crowding_factors(_melee_vector, getattr(unit, "base_size", None))
-    )
-    _melee_effective = crowded_melee_total(_melee_vector, _resolved_melee_factors)
-
-    # Selected_active_set is also role-independent (depends only on
-    # active_counts/aura_counts which are part of the loadout, not the role).
-    # active_counts/aura_counts are now keyed by the full "ability_id:value"
-    # loadout key (see _parse_counts); non-parameterized abilities degrade to
-    # the bare ability id as a string, so str(_aid) still matches.
-    _selected_active_set_precomputed: set[str] = set()
-    for _aid, _ident in _ability_id_to_ident.items():
-        _aid_key = str(_aid)
-        if active_counts.get(_aid_key, 0) > 0 or aura_counts.get(_aid_key, 0) > 0:
-            _selected_active_set_precomputed.add(_ident)
-
-    # Transport mobility can be passive (e.g. Valkyria's Samolot) or active.
-    # Keep these role-independent sets outside the twice-called total loop.
-    base_effective_set = _base_active_set_precomputed | {
-        ability_identifier(trait) for trait in default_base_traits
-    }
-    selected_effective_set = _selected_active_set_precomputed | {
-        ability_identifier(trait) for trait in base_traits
-    }
-
-    def _compute_total(current_traits: Sequence[str], selected_role: str) -> float:
-        ability_map, passive_total, _ = _ability_cost_map(current_traits)
-        default_traits_with_role = _with_role_trait(default_base_traits, selected_role)
-        base_value = base_model_cost(
-            unit.quality,
-            unit.defense,
-            unit.toughness,
-            default_traits_with_role,
-        )
-        base_per_model = base_value
-        passive_entries = _passive_entries(current_traits)
-        ranged_total = _aggregate_ranged_total(_shared_weapon_components)
-
-        total = base_per_model * model_count
-        if passive_total:
-            total += passive_total * (1 if total_mode else ability_multiplier)
-        # _melee_effective (crowding-adjusted, computed once above) stands in
-        # for a raw melee aggregate here: the melee crowding discount
-        # (base_size) must be applied BEFORE the role multiplier below, so an
-        # "excess" model's discounted melee cost is what gets halved for a
-        # strzelec-classified unit, not the raw cost.
-        weapon_total = _melee_effective + ranged_total
-        if selected_role == "wojownik":
-            weapon_total -= ranged_total * 0.5
-        elif selected_role == "strzelec":
-            weapon_total -= _melee_effective * 0.5
-        total += weapon_total
-        for ability_id, stored_count in {**active_counts, **aura_counts}.items():
-            cost_value = ability_map.get(ability_id)
-            if cost_value is None:
-                continue
-            total += cost_value * _to_total(stored_count, ability=True)
-
-        # Reuse role-independent precomputes (was: rebuilt every call with
-        # an O(N²) next(...) lookup over unit.abilities).
-        base_active_set = base_effective_set
-        selected_active_set = selected_effective_set
-
-        def _is_odwody_blocked(active_set: set[str]) -> bool:
-            return bool({"rezerwa", "zwiadowca", "zasadzka"} & active_set)
-
-        def _effective_passive_cost(entry: dict[str, Any], active_set: set[str], cost_value: float) -> float:
-            slug = str(entry.get("slug") or "")
-            ident = ability_identifier(slug)
-            if not ident:
-                return cost_value
-            if ident == "odwody" and _is_odwody_blocked(active_set):
-                return 0.0
-
-            is_transport = ident == "transport"
-            is_open_transport = ident in {"otwarty_transport", "platforma_strzelecka", "otwarty transport", "platforma strzelecka"}
-            if is_transport or is_open_transport:
-                capacity = extract_number(
-                    str(
-                        entry.get("value")
-                        or entry.get("label")
-                        or entry.get("slug")
-                        or ""
-                    )
-                )
-                if capacity > 0:
-                    return _transport_cost(ident.replace(' ', '_'), capacity, active_set)
-            return cost_value
-
-        passive_diff = 0.0
-        for entry in passive_entries:
-            slug = entry.get("slug")
-            if not slug:
-                continue
-            default_value = 1 if entry.get("default_count") else 0
-            selected_value = passive_counts.get(str(slug), default_value)
-            selected_flag = 1 if selected_value else 0
-            diff = selected_flag - default_value
-            cost_value = float(entry.get("cost") or 0.0)
-            # Compute identifier ONCE per entry — was previously called twice
-            # (lines `ident = ...` and `passive_ident = ...`) which doubled
-            # ability_identifier hits in the inner loop.
-            ident = ability_identifier(str(slug))
-            is_dynamic_transport = ident in {
-                "transport",
-                "otwarty_transport",
-                "platforma_strzelecka",
-                "otwarty transport",
-                "platforma strzelecka",
-            }
-            if diff == 0 and not is_dynamic_transport:
-                continue
-            if cost_value == 0.0 and not is_dynamic_transport:
-                continue
-            default_cost = (
-                _effective_passive_cost(entry, base_active_set, cost_value)
-                if default_value
-                else 0.0
-            )
-            selected_cost = (
-                _effective_passive_cost(entry, selected_active_set, cost_value)
-                if selected_flag
-                else 0.0
-            )
-            passive_entry_diff = selected_cost - default_cost
-            if passive_entry_diff == 0:
-                continue
-            passive_multiplier = model_count
-            passive_diff += passive_entry_diff * passive_multiplier
-        if passive_diff:
-            total += passive_diff
-
-        return round(total, 2)
-
-    warrior_traits = _with_role_trait(base_traits, "wojownik")
-    shooter_traits = _with_role_trait(base_traits, "strzelec")
-    warrior_total = _compute_total(warrior_traits, "wojownik")
-    shooter_total = _compute_total(shooter_traits, "strzelec")
-    return {"wojownik": warrior_total, "strzelec": shooter_total}
-
-
-__all__ = [
-    "roster_unit_role_totals",
-]
+    raw = payload if isinstance(payload, dict) else _ensure_extra_data(getattr(roster_unit, "extra_weapons_json", None))
+    normalized = normalize_roster_unit_loadout(unit, raw)
+    rows = unit_cost_models(unit, normalized, count, passive_state=_passive_state)
+    _, (cost,) = price_cost_group([rows], getattr(unit, "base_size", None), melee_factors=melee_factors)
+    return {role: cost.total(role) for role in ("wojownik", "strzelec")}

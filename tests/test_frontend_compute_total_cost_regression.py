@@ -105,6 +105,8 @@ def test_quote_api_contract_contains_frontend_required_fields() -> None:
             "shooter_total",
             "selected_total",
             "components",
+            "weapon_balance",
+            "attack_qualities",
             "item_costs",
             "loadout",
         }
@@ -112,6 +114,8 @@ def test_quote_api_contract_contains_frontend_required_fields() -> None:
         assert payload["unit_id"] == roster_unit.id
         assert payload["unit_id"] == payload["roster_unit_id"]
         assert isinstance(payload["selected_total"], (float, int))
+        assert set(payload["weapon_balance"]) == {"under", "over"}
+        assert set(payload["attack_qualities"]) == {"ranged", "melee"}
         assert isinstance(payload["components"], dict)
         assert set(payload["components"]) == {
             "base", "weapon", "active", "aura", "passive", "melee_crowding",

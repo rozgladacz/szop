@@ -417,35 +417,6 @@
       if (weaponsEl) weaponsEl.textContent = aggregateSummary(agg.weapons);
     }
 
-    function applyCostUpdate(payload, item) {
-      if (!payload || typeof payload !== 'object') return;
-      // `item` = oddział, którego dotyczył zapis (może różnić się od aktywnego,
-      // gdy zapis dokończył się w tle po przełączeniu oddziału).
-      item = item || activeItem;
-      const unit = payload.unit || {};
-      const cost = unit.cached_cost;
-      if (item && cost != null) {
-        const badge = item.querySelector('[data-roster-unit-cost]');
-        if (badge) badge.textContent = `${cost} ${trUI('pkt')}`;
-        if (unit.count != null) {
-          item.setAttribute('data-unit-count', String(unit.count));
-          const title = item.querySelector('[data-roster-unit-title]');
-          const name = item.getAttribute('data-unit-name') || '';
-          if (title) title.textContent = `${unit.count}x ${name}`;
-        }
-        if (unit.loadout_json) item.setAttribute('data-loadout', unit.loadout_json);
-        item.setAttribute('data-unit-cost', String(cost));
-      }
-      // Koszt w otwartym edytorze aktualizuj tylko, gdy to nadal ten sam oddział.
-      const editorCost = item === activeItem ? root.querySelector('[data-roster-editor-cost]') : null;
-      if (editorCost && cost != null) editorCost.textContent = String(cost);
-      const totalEl = root.querySelector('[data-roster-total]');
-      if (totalEl && payload.total_cost != null) totalEl.textContent = String(payload.total_cost);
-      if (window.SZOPRosterWarnings && typeof window.SZOPRosterWarnings.recompute === 'function') {
-        window.SZOPRosterWarnings.recompute();
-      }
-    }
-
     function scheduleSave() {
       pendingChanges = true;
       if (saveTimer) window.clearTimeout(saveTimer);
@@ -519,7 +490,7 @@
         const payload = await resp.json();
         if (seq >= appliedSeq) {
           appliedSeq = seq;
-          applyCostUpdate(payload, targetItem);
+          root.dispatchEvent(new CustomEvent('roster:models-saved', { detail: payload }));
           savedSomething = true;
           if (rosterUnitId === targetUnitId) setStatus(trUI('Zapisano'));
         }

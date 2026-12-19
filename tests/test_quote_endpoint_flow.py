@@ -526,9 +526,10 @@ def test_quote_item_costs_weapons_match_weapon_cost_per_model() -> None:
 
         # item_costs.weapons[blade] should equal weapon_cost per 1 model with role traits
         blade_item_cost = payload["item_costs"]["weapons"][str(ids["blade"])]
-        # weapon_component = item_cost * count (per_model * 1 weapon * 3 models)
+        # Three copies are charged, with the group premium applied to one.
+        effective_toughness = 3 * 1.25 * 3
         assert payload["components"]["weapon"] == pytest.approx(
-            blade_item_cost * 3, abs=0.05
+            blade_item_cost * (3 + effective_toughness / 100), abs=0.02
         )
     finally:
         session.close()

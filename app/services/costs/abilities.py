@@ -40,17 +40,31 @@ from .primitives import (
     extract_number,
     morale_modifier,
     normalize_name,
-    normalize_range_value,
-    split_traits,
-    toughness_modifier,
 )
 from .weapons import _weapon_cost, weapon_cost
 
 
+# Parenthesized rates apply only when another ability grants the passive.
+# The passive itself is priced through weapons, morale or defense.
+_DERIVED_PASSIVE_RATES = {
+    "bastion": 3.0,
+    "delikatny": 0.5,
+    "dywersant": 3.25,
+    "furia": 3.0,
+    "niestrudzony": 8.0,
+    "nieustraszony": 1.5,
+    "niewrazliwy": 1.5,
+    "ostrozny": 4.25,
+    "przygotowanie": 3.5,
+    "stracency": 1.5,
+    "straznik": 9.0,
+    "ucieczka": 1.5,
+}
+
+
 def _transport_cost(slug: str, capacity: float, ability_set: set[str]) -> float:
-    multiplier = next(
-        (value for options, value in TRANSPORT_MULTIPLIERS if ability_set & options),
-        1.0,
+    multiplier = 1.0 + sum(
+        value - 1.0 for options, value in TRANSPORT_MULTIPLIERS if ability_set & options
     )
     if slug in {'otwarty_transport', 'platforma_strzelecka'}:
         multiplier += 0.25
@@ -113,12 +127,8 @@ def passive_cost(
         return 1.25 * tou
     if slug == "regeneracja":
         return 4.0 * tou
-    if slug == "dywersant":
-        return 3.25 if aura else 0.0
     if slug == "zdobywca":
         return 3.0 * tou
-    if slug == "straznik":
-        return 9.0 * tou
     if slug == "cierpliwy":
         return 1.0 * tou
     if slug == "roj":
@@ -127,22 +137,7 @@ def passive_cost(
         return -1.0 * tou
 
     if aura:
-        if slug == "bastion":
-            return 3.0
-        if slug == "niestrudzony":
-            return 8.0 * tou
-        if slug in {"nieustraszony", "ucieczka", "stracency"}:
-            return 1.5 * tou
-        if slug == "delikatny":
-            return 0.5 * tou
-        if slug == "niewrazliwy":
-            return 1.5 * tou
-        if slug == "furia":
-            return 3.0 * tou
-        if slug == "przygotowanie":
-            return 3.5 * tou
-        if slug == "ostrozny":
-            return 4.25 * tou
+        return _DERIVED_PASSIVE_RATES.get(slug, 0.0) * tou
 
     return 0.0
 
@@ -185,44 +180,33 @@ def _mistrzostwo_aura_cost(weapon_slug: str) -> float:
     return max(delta1, delta2)
 
 
-def _mistrzostwo_weapon_cost(
-    weapon_slug: str,
-    weapons: Sequence[models.Weapon],
-    quality: int,
-    unit_traits: Sequence[str],
-) -> float:
-    total = 0.0
-    for wpn in weapons:
-        range_v = normalize_range_value(
-            getattr(wpn, "effective_range", None) or getattr(wpn, "range", "")
-        )
-        existing = list(split_traits(
-            getattr(wpn, "effective_tags", None) or getattr(wpn, "tags", "")
-        ))
-        _ea = getattr(wpn, "effective_attacks", None)
-        attacks = float(_ea if _ea is not None else getattr(wpn, "attacks", 1.0))
-        _eap = getattr(wpn, "effective_ap", None)
-        ap = int(_eap if _eap is not None else getattr(wpn, "ap", 0))
-        if weapon_slug in {normalize_name(t) for t in existing}:
-            continue
-        cost_without = _weapon_cost(quality, range_v, attacks, ap, existing, list(unit_traits))
-        cost_with = _weapon_cost(quality, range_v, attacks, ap, existing + [weapon_slug], list(unit_traits))
-        total += abs(cost_with - cost_without)
-    return total
-
-
 def base_model_cost(
     quality: int,
     defense: int,
     toughness: int,
     abilities: Sequence[str] | None,
 ) -> float:
+    base, morale, _ = base_model_pricing(quality, defense, toughness, abilities)
+    return base * morale
+
+
+def base_model_pricing(
+    quality: int,
+    defense: int,
+    toughness: int,
+    abilities: Sequence[str] | None,
+    *,
+    mobility: Sequence[str] = (),
+) -> tuple[float, float, float]:
+    """Return the base category, morale factor and effective toughness."""
     ability_list = list(abilities or [])
 
     morale_multiplier = 1.0
     applied_morale_modifiers: set[str] = set()
     defense_abilities: list[str] = []
-    passive_total = 0.0
+    flat_passives = 0.0
+    passive_rate = 0.0
+    movement_traits = [*ability_list, *mobility]
 
     for ability in ability_list:
         slug = ability_identifier(ability)
@@ -236,15 +220,15 @@ def base_model_cost(
         if slug in DEFENSE_ABILITY_SLUGS:
             defense_abilities.append(slug)
             continue
-        passive_total += passive_cost(ability, float(toughness), abilities=ability_list)
+        if slug in {"samolot", "transport", "otwarty_transport", "platforma_strzelecka"}:
+            flat_passives += passive_cost(ability, float(toughness), abilities=movement_traits)
+        else:
+            passive_rate += passive_cost(ability)
 
     morale_value = morale_modifier(int(quality), morale_multiplier)
     defense_value = defense_modifier(int(defense), defense_abilities)
-    toughness_value = toughness_modifier(int(toughness))
-
-    cost = BASE_COST_FACTOR * morale_value * defense_value * toughness_value
-    cost += passive_total
-    return cost
+    effective_toughness = max(1, int(toughness)) * defense_value
+    return (BASE_COST_FACTOR + passive_rate) * effective_toughness + flat_passives, morale_value, effective_toughness
 
 
 def ability_cost_components_from_name(
@@ -403,14 +387,6 @@ def ability_cost_components_from_name(
         base_result = 15.0
     elif slug == "meczennik":
         base_result = 5.0
-    elif slug == "mistrzostwo":
-        weapon_slug = ability_identifier(value or "")
-        if weapons and weapon_slug and quality is not None:
-            base_result = _mistrzostwo_weapon_cost(
-                weapon_slug, weapons, int(quality), list(unit_abilities or [])
-            )
-        else:
-            base_result = 0.0
     else:
         tou_value = float(toughness) if toughness is not None else 1.0
         definition = ability_catalog.find_definition(slug) if slug else None

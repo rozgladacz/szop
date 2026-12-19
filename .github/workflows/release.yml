@@ -36,6 +36,8 @@ jobs:
     name: Build & Push Docker image
     runs-on: ubuntu-latest
     needs: test
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -94,10 +96,12 @@ jobs:
             ```bash
             # Pierwsza instalacja lub aktualizacja na serwerze:
             cd /srv/szop
-            docker compose pull
-            docker compose up -d
+            # Przed aktualizacją zapisz bieżący obraz i zrób backup zgodnie z DEPLOY.md.
+            # Przypnij SZOP_IMAGE w .env do obrazu wydania podanego poniżej.
+            docker compose pull szop-app szop-backup
+            docker compose up -d --wait szop-app szop-backup
             ```
 
-            Obraz Docker: `ghcr.io/rozgladacz/szop:${{ github.ref_name }}`
+            Obraz Docker: `ghcr.io/rozgladacz/szop:${{ needs.build-and-push.outputs.version }}`
 
             Szczegóły wdrożenia: [DEPLOY.md](https://github.com/${{ github.repository }}/blob/main/DEPLOY.md)

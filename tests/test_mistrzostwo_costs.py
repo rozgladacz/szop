@@ -84,12 +84,12 @@ def test_passive_mistrzostwo_nieporeczny_reduces_ranged_weapon_cost() -> None:
     cost_with = costs.ability_cost_from_name(
         "Mistrzostwo", "nieporeczny", weapons=[ranged], quality=4
     )
-    expected = abs(
+    expected = (
         costs._weapon_cost(4, 24, 2, 1, ["nieporeczny"], [])
         - costs._weapon_cost(4, 24, 2, 1, [], [])
     )
     assert cost_with == pytest.approx(expected, abs=0.01)
-    assert cost_with > 0
+    assert cost_with < 0
 
 
 def test_passive_mistrzostwo_nieporeczny_no_effect_on_melee_only_unit() -> None:
@@ -117,7 +117,7 @@ def test_passive_mistrzostwo_nieporeczny_sums_over_multiple_weapons() -> None:
         costs._weapon_cost(4, 0, 3, 2, ["nieporeczny"], [])
         - costs._weapon_cost(4, 0, 3, 2, [], [])
     )
-    expected = delta1 + delta2 + delta3
+    expected = -(delta1 + delta2 + delta3)
 
     result = costs.ability_cost_from_name(
         "Mistrzostwo", "nieporeczny", weapons=[ranged1, ranged2, melee], quality=4

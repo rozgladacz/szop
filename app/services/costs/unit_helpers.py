@@ -196,17 +196,7 @@ def ability_uses_order_like_cost(ability: models.Ability | None) -> bool:
 
 
 def unit_total_cost(unit: models.Unit) -> float:
-    passive_state = compute_passive_state(unit)
-    unit_traits = passive_state.traits
-    cost = base_model_cost(unit.quality, unit.defense, unit.toughness, unit_traits)
-    for weapon in unit_default_weapons(unit):
-        cost += weapon_cost(weapon, unit.quality, unit_traits)
-    cost += sum(
-        ability_cost(link, unit_traits, toughness=unit.toughness)
-        for link in unit.abilities
-        if _ability_link_is_default(link)
-    )
-    return round(cost, 2)
+    return unit_typical_total_cost(unit, 1)
 
 
 def unit_typical_total_cost(
@@ -215,13 +205,8 @@ def unit_typical_total_cost(
     *,
     per_model: float | None = None,
 ) -> float:
-    if per_model is None:
-        per_model_value = unit_total_cost(unit)
-    else:
-        try:
-            per_model_value = float(per_model)
-        except (TypeError, ValueError):
-            per_model_value = unit_total_cost(unit)
+    from .quote import calculate_roster_unit_quote
+
     if model_count is None:
         try:
             model_count = unit.typical_model_count
@@ -233,7 +218,17 @@ def unit_typical_total_cost(
         count = 1
     if count < 1:
         count = 1
-    return round(per_model_value * count, 2)
+    if count == 1 and per_model is not None:
+        try:
+            return round(float(per_model), 2)
+        except (TypeError, ValueError):
+            pass
+    loadout: dict[str, Any] = {"active": {}, "aura": {}}
+    for link in getattr(unit, "abilities", ()) or ():
+        ability = getattr(link, "ability", None)
+        if ability is not None and ability.type in loadout and _ability_link_is_default(link):
+            loadout[ability.type][ability_link_loadout_key(link)] = 1
+    return calculate_roster_unit_quote(unit, loadout, count, include_item_costs=False)["selected_total"]
 
 
 def _normalize_loadout_section_ids(

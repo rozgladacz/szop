@@ -14,7 +14,7 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
   - `kiedy` — moment rozpatrzenia (np. „stale", „test obrony", „początek aktywacji", „koniec rundy").
   - `warunek` — predykat aktywujący efekt (`—` gdy brak).
   - `co` — konkretny skutek mechaniczny.
-- **koszt.bazowy** — koszt statyczny per pkt wytrzymałości oddziału (lub formuła). To jedyna pozycja kosztu przechowywana w pliku. Koszty wariantów Aura / Rozkaz / Klątwa / Oznaczenie są obliczane z `bazowy` i wytrzymałości modelu nosiciela według formuł opisanych niżej. Wartości tabelaryczne (AP, Rozprysk, Zabójczy, Przebijająca, Impet, Brutalny) podawane jako podtabela.
+- **koszt.bazowy** — koszt statyczny per pkt wytrzymałości oddziału (lub formuła). To jedyna pozycja kosztu przechowywana w pliku. Koszty wariantów Aura / Rozkaz / Klątwa / Oznaczenie są obliczane z `bazowy` i wytrzymałości modelu nosiciela według formuł opisanych niżej. Wartości tabelaryczne (Siła, Rozprysk, Zabójczy, Przebijająca, Impet, Brutalny) podawane jako podtabela.
 
 ### Wycena Aur i Rozkazów (formuła)
 
@@ -32,7 +32,7 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - **Szansa bazowa** = `clamp(7 − Q + Ostrożny + Planowanie − kara za brak Namierzania, 0,9, 5)`.
 - Ostrożny wnosi wartość z tabeli zasięgu. Planowanie wnosi `+0,65` albo `+0,2`, jeżeli oddział ma również Niestrudzony. Kara za brak Namierzania wynosi `−0,6` dla broni dystansowej albo `−0,3` dla broni wręcz.
 - **Szansa końcowa** = `szansa bazowa + Podwójny + Furia + Szpica + Finezja + Dezintegracja`. Te premie są dodawane dopiero po ograniczeniu szansy bazowej do przedziału `0,9–5`.
-- Podwójny wnosi `+1`; Furia dla broni wręcz `+0,65`; Szpica `+0,5`; Finezja `(7−Q)·(6−Q)²/50`; Dezintegracja `2,9 / modyfikator AP − 1`.
+- Podwójny wnosi `+1`, Furia dla broni wręcz `+0,65`, Szpica `+0,5`, Finezja `(7−Q)·(6−Q)²/50`, Dezintegracja `2,9 / modyfikator Siły − 1`.
 
 ### Tagi dla zdolności pasywnych
 
@@ -558,14 +558,14 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - klatwa_tak: false
 - oznaczenie_tak: false
 - zakres: pozytwna
-- opis: "Samolot: Nie możesz aktywować oddziału bez tej zdolności, jeżeli masz nieaktywowany oddział z nią. Jako pierwszą akcję musi wykonać ruch i  przemieścić się 30″–36″ w jednej linii. Nie może kontrolować punktów, szarżować, ani być celem szarży. Nie może być celem broni z Niebezpośredni. Nie blokuje ruchu, ani widzenia innych jednostek. Ma osłonę, a jednostki strzelające do niego mają -12″ zasięgu. Wysoki, Skok, Zwinny. Jeżeli jest Przyszpilony, odrzuca ten stan i wykonuje test trudnego terenu."
+- opis: "Dopóki masz nieaktywowany Samolot, musisz wybrać do aktywacji oddział z tą zdolnością. Samolot może ruszać się do 36″. W pierwszej akcji musi przemieścić się o co najmniej 24″. Nie kontroluje celów, nie szarżuje i nie może być celem Szarży ani broni Niebezpośredniej. Nie blokuje ruchu ani linii wzroku. Ma osłonę, a ostrzeliwujące go oddziały mają o 12″ mniejszy zasięg. Ma zdolności Wysoki, Skok i Zwinny. Jeśli jest Przyszpilony, odrzuca ten stan i wykonuje test trudnego terenu."
 - efekty:
     - kiedy: wybór oddziału do Aktywacji (pkt 11)
       warunek: w armii istnieje nieaktywowany Samolot
       co: aktywować można tylko oddział z Samolotem (gdy są nieaktywowane Samoloty)
     - kiedy: pierwsza akcja w Aktywacji
       warunek: —
-      co: musi być Manewr; ruch ma długość 30″–36″ w prostej linii
+      co: musi być Manewr o długości 24″–36″
     - kiedy: nadanie stanu Przyszpilony (pkt 22.b)
       warunek: —
       co: stan nie zostaje nadany, test trudnego terenu
@@ -591,7 +591,7 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
       warunek: —
       co: Samolot ma zdolności Wysoki (id 38), Skok (id 11), Zwinny (id 43)
 - koszt:
-    bazowy: 3 × wytrzymałość; zdolności Planowanie i Niestrudzony są ignorowane w wycenie
+    bazowy: 3 × wytrzymałość, jednokrotnie w koszcie bazowym modelu. Planowanie i Niestrudzony nie wpływają na wycenę Samolotu.
 
 ### 30. Straceńcy
 
@@ -640,14 +640,14 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - klatwa_tak: true (tylko dla wariantu `wolny`)
 - oznaczenie_tak: false
 - zakres: pozytywna (wariant „szybki") | negatywna (wariant „wolny")
-- parametr: wariant — `szybki` (+2″) lub `wolny` (−2″)
-- opis: "Porusza się o +/- 2"."
+- parametr: wariant `szybki` (+4″) lub `wolny` (−2″)
+- opis: "Modyfikuje zasięg ruchu w pierwszej akcji aktywacji."
 - efekty:
-    - kiedy: Ruch (pkt 15), Związanie (pkt 16)
+    - kiedy: ruch w pierwszej akcji aktywacji (pkt 15)
       warunek: —
-      co: maksymalny dystans ruchu modyfikowany o +2″ (Szybki) lub −2″ (Wolny)
+      co: maksymalny dystans ruchu modyfikowany o +4″ (Szybki) lub −2″ (Wolny)
 - koszt:
-    bazowy: 1 / pkt wytrzymałości (Szybki); −1 / pkt wytrzymałości (Wolny)
+    bazowy: 1 / pkt wytrzymałości (Szybki), −1,25 / pkt wytrzymałości (Wolny)
     uwaga: Wolny ma ujemny koszt na modelu (jest debuffem — nosiciel zyskuje punkty za posiadanie). Wartość dodatnia 1,25 / pkt wytrzymałości jest używana WYŁĄCZNIE jako podstawa bazowy(X) przy wycenie form Aury / Klątwy z X=Wolny (przekazywanie Wolnego przeciwnikowi jest niekorzystne dla niego, więc pozytywne dla nosiciela zdolności Aura/Klątwa).
 
 ### 34. Tarcza
@@ -877,6 +877,20 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 
 ---
 
+### 79. Strzela(X)
+
+- typ: pasywna
+- parametr: X — Jakość od 2 do 6
+- opis: "Atakuje na dystans z Jakością X."
+- koszt: użyj Jakości X przy wycenie broni dystansowej.
+
+### 80. Walczy(X)
+
+- typ: pasywna
+- parametr: X — Jakość od 2 do 6
+- opis: "Atakuje wręcz z Jakością X."
+- koszt: użyj Jakości X przy wycenie broni wręcz.
+
 ## Aktywne
 
 ### 45. Klątwa(X)
@@ -1032,17 +1046,15 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 
 ## Broni
 
-### 55. AP(X)
+### 55. Siła (S)
 
-- typ: broni
-- mistrzostwo_tak: true
-- czar_tak: true
-- parametr: X — wartość modyfikatora pancerza (zwyczajowy zakres: −1 do 5)
-- opis: "-X do rzutów na obronę przed trafieniami tą bronią."
+- typ: parametr broni
+- parametr: X — Siła ataku
+- opis: "Dodaj Siłę ataku do Obrony celu, aby ustalić trudność testu obrony."
 - efekty:
     - kiedy: test obrony (pkt 17.b) za trafienie tą bronią
       warunek: —
-      co: −X do testu obrony
+      co: trudność testu obrony to Obrona celu + X
 - koszt:
     tabela_X:
       "-1": 0,75
@@ -1119,11 +1131,11 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - typ: broni
 - mistrzostwo_tak: true
 - czar_tak: false
-- opis: "+1 do AP podczas szarży."
+- opis: "+1 do Siły podczas szarży."
 - efekty:
     - kiedy: test obrony (pkt 17.b) za trafienie tą bronią podczas Szarży (pkt 14.d)
       warunek: —
-      co: AP broni zwiększone o 1 dla tego ataku
+      co: Siła broni zwiększona o 1 dla tego ataku
 - koszt:
     tabela_AP:
       "-1": 0,15

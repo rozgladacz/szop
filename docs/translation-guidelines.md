@@ -18,7 +18,7 @@ Stosuj te zasady przy każdym kolejnym przekładzie na angielski. Obowiązując�
 
 ## Liczby i układ
 
-- Zachowuj każdą wartość, znak +/−, mnożnik, nawias, nierówność, próg i kolejność działań. Przecinki dziesiętne zamieniaj na kropki, k6/k3 na d6/d3. Zachowuj X, AP, zapis 2+ oraz rozróżnienie cali ″ i stóp ′; nie przeliczaj jednostek.
+- Zachowuj każdą wartość, znak +/−, mnożnik, nawias, nierówność, próg i kolejność działań. Przecinki dziesiętne zamieniaj na kropki, k6/k3 na d6/d3. Zachowuj X, zapis 2+, skróty z tłumaczonej wersji i jednostki, w tym cale ″ i stopy ′. Aktualne v2 używa Strength (S), starsze zasady stosują AP zgodnie ze źródłem.
 - W tabelach dopuszczalna jest zamiana T/N na Y/N. Symbole + i − pozostają symbolami, nie odpowiednikami Y/N.
 - Przy ponownym użyciu tłumaczeń porównuj treść w kontekście sekcji i reguły. Nie opieraj dopasowania wyłącznie na numerze akapitu. Nie usuwaj znaków i jednostek z kluczy dopasowania: −1 ≠ 1, 0,5 ≠ ×0,5, 12″ ≠ 1,2.
 - Zachowuj kolejność sekcji, list, kolumn i tabel oraz wyróżnienia nazw reguł. Dopasuj szerokości kolumn lub brzmienie zdań, gdy angielski tekst się nie mieści; nie skracaj treści zasad. Nie wymuszaj identycznej liczby stron kosztem czytelności.

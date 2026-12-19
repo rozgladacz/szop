@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.data.abilities import find_definition, slug_for_name
 from app.services import costs, rules
-from scripts.build_starter import STARTER, build_starter
+from scripts.build_starter import PATROL_POINTS, STARTER, build_starter
 
 
 def test_starter_contains_only_shared_examples(tmp_path):
@@ -81,7 +81,7 @@ def test_patrols_are_playable():
                 assert 5 <= len(items) <= 8
                 assert sum(rules.unit_is_hero(item.unit, item) for item in items) == 1
                 total = costs.roster_total(roster)
-                assert 0 < total <= roster.points_limit == 1000
+                assert 0 < total <= roster.points_limit == PATROL_POINTS
                 assert not rules.collect_roster_warnings(roster, total_cost=total)
     finally:
         engine.dispose()

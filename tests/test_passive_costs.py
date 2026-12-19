@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ if str(ROOT_DIR) not in sys.path:
 import pytest
 
 from app import models
-from app.services import costs, utils as service_utils
+from app.services import ability_registry, costs, utils as service_utils
 
 if not hasattr(service_utils, "HIDDEN_TRAIT_SLUGS"):
     service_utils.HIDDEN_TRAIT_SLUGS = set()
@@ -320,7 +321,7 @@ def test_szpica_defense_modifier_matches_table() -> None:
     szpica_cost = costs.base_model_cost(quality, defense, toughness, ["szpica"])
 
     morale = costs.morale_modifier(quality)
-    toughness_value = costs.toughness_modifier(toughness)
+    toughness_value = toughness
     delta = costs.DEFENSE_ABILITY_MODIFIERS["szpica"][defense]
     expected = costs.BASE_COST_FACTOR * morale * toughness_value * delta
 
@@ -335,7 +336,7 @@ def test_szpica_increases_weapon_hit_chance() -> None:
 
     range_mod = costs.range_multiplier(0)
     ap_mod = costs.lookup_with_nearest(costs.AP_BASE, 0)
-    expected_delta = round(2.0 * range_mod * ap_mod * 0.5, 2)
+    expected_delta = round(range_mod * ap_mod * 0.5, 2)
 
     assert cost_with - cost_without == pytest.approx(expected_delta, rel=1e-6)
 
@@ -374,7 +375,7 @@ def test_planowanie_only_modifies_weapon_cost() -> None:
     range_value = costs.normalize_range_value(weapon.effective_range)
     range_mod = costs.range_multiplier(range_value)
     ap_mod = costs.lookup_with_nearest(costs.AP_BASE, weapon.effective_ap)
-    expected_delta = round(2.0 * range_mod * ap_mod * 0.65, 2)
+    expected_delta = round(range_mod * ap_mod * 0.65, 2)
 
     assert with_planowanie - base_cost == pytest.approx(expected_delta, abs=0.02)
 
@@ -441,11 +442,6 @@ def test_straznik_ranged_multiplier() -> None:
     assert with_straznik_melee == pytest.approx(base_melee, abs=0.02)
 
 
-def test_straznik_passive_cost() -> None:
-    assert costs.passive_cost("straznik", 1.0) == pytest.approx(9.0)
-    assert costs.passive_cost("straznik", 2.0) == pytest.approx(18.0)
-
-
 def test_bastion_melee_multiplier() -> None:
     melee = models.Weapon(range="Melee", attacks=1.0, ap=0, armory_id=1)
     ranged = models.Weapon(range='24"', attacks=1.0, ap=0, armory_id=1)
@@ -457,13 +453,41 @@ def test_bastion_melee_multiplier() -> None:
     assert with_bastion_ranged == pytest.approx(base_ranged, abs=0.02)
 
 
-def test_bastion_aura_cost() -> None:
-    assert costs.passive_cost("bastion", 8.0, aura=True) == pytest.approx(3.0)
+@pytest.mark.parametrize("slug,rate", [("dywersant", 3.25), ("bastion", 3), ("straznik", 9)])
+def test_weapon_modifier_rate_only_applies_to_derived_abilities(slug, rate):
+    assert costs.passive_cost(slug, 8) == 0
+    assert costs.passive_cost(slug, 8, aura=True) == rate * 8
+    assert costs.ability_cost_from_name("Aura", f"{slug}|6", toughness=1) == rate * 8
+    assert costs.ability_cost_from_name("Aura", f"{slug}|12", toughness=24) == rate * 32
 
 
+@pytest.mark.parametrize(
+    "slug,value,expected",
+    [
+        ("aura", "dywersant|6", 39),
+        ("aura", "bastion|12", 60),
+        ("aura", "straznik|6", 108),
+        ("rozkaz", "dywersant", 45.5),
+        ("rozkaz", "bastion", 30),
+        ("oznaczenie", "dywersant", 19.5),
+        ("oznaczenie", "bastion", 18),
+    ],
+)
+def test_derived_cost_matches_editor_and_roster_quote(slug, value, expected):
+    # T=9 gives effective toughness 12, above the default minimum of 8.
+    unit = models.Unit(name="U", quality=4, defense=4, toughness=9, army_id=1)
+    section = "aura" if slug == "aura" else "active"
+    ability = models.Ability(id=50, name=slug.title(), type=section, config_json=json.dumps({"slug": slug}))
+    unit.abilities = [models.UnitAbility(ability=ability, params_json=json.dumps({"value": value}))]
+    key = f"50:{value}"
+    selected = costs.calculate_roster_unit_quote(unit, {section: {key: 1}}, 1)
+    off = costs.calculate_roster_unit_quote(unit, {section: {key: 0}}, 1)
 
-def test_dywersant_aura_cost() -> None:
-    assert costs.passive_cost("dywersant", 8, True) == pytest.approx(3.25)
+    assert ability_registry.unit_ability_payload(unit, section)[0]["cost"] == expected
+    assert selected["item_costs"][section][key] == expected
+    group_price = expected * 1.1125  # effective toughness 9 × 1.25
+    assert selected["components"][section] == pytest.approx(group_price, abs=0.01)
+    assert selected["selected_total"] - off["selected_total"] == pytest.approx(group_price, abs=0.01)
 
 
 def test_regeneracja_has_fixed_toughness_multiplier() -> None:
@@ -486,12 +510,11 @@ def test_ability_cost_from_name_for_cierpliwy_matches_passive_cost() -> None:
     ) == pytest.approx(6)
 
 
-def test_regeneracja_cost_delta_is_defense_independent() -> None:
+def test_regeneracja_base_cost_scales_with_effective_toughness() -> None:
     quality = 4
     toughness = 5
-    expected_delta = 4.0 * toughness
-
     for defense in range(2, 7):
+        expected_delta = 4.0 * toughness * costs.defense_modifier(defense)
         with_regeneracja = costs.base_model_cost(
             quality,
             defense,
@@ -544,7 +567,7 @@ def test_nieruchomy_in_base_model_cost_reduces_total() -> None:
         toughness=4,
         abilities=["nieruchomy"],
     )
-    assert with_nieruchomy - base == pytest.approx(-10, rel=1e-6)
+    assert with_nieruchomy - base == pytest.approx(-2.5 * 4 * 1.25)
 
 
 def test_ability_cost_from_name_for_nieruchomy_is_negative() -> None:
@@ -564,69 +587,22 @@ def test_zasadzka_passive_cost_is_four_points_per_toughness() -> None:
     assert costs.passive_cost("Zasadzka?!", tou=6) == pytest.approx(24.0)
 
 
-def test_roster_totals_apply_open_transport_dynamic_cost_when_payload_cost_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    active = models.Ability(id=501, name="Samolot", type="active", description="")
-    active_link = models.UnitAbility(position=0)
-    active_link.ability = active
-
-    unit = models.Unit(
-        name="Dropship",
-        quality=4,
-        defense=4,
-        toughness=6,
-        flags=None,
-        army_id=1,
-    )
-    unit.abilities = [active_link]
-    unit.weapon_links = []
-    unit.default_weapon = None
-    unit.default_weapon_id = None
-
+def test_open_transport_reads_legacy_capacity_and_selected_mobility() -> None:
+    flying = models.Ability(id=501, name="Samolot", type="active", description="")
+    unit = models.Unit(name="Dropship", quality=4, defense=4, toughness=6,
+                       flags="Otwarty Transport(2)", army_id=1)
+    unit.abilities = [models.UnitAbility(ability=flying, position=0)]
     roster_unit = models.RosterUnit(unit=unit, count=1)
+    active = {str(flying.id): 1}
 
-    def _mock_passive_state(*args, **kwargs) -> costs.PassiveState:
-        loadout_payload = kwargs.get("loadout_payload")
-        if loadout_payload is None and len(args) > 1:
-            loadout_payload = args[1]
-        passive_counts = ((loadout_payload or {}).get("passive") or {}) if isinstance(loadout_payload, dict) else {}
-        selected = int(passive_counts.get("otwarty_transport(2)", 0) or 0)
-        return costs.PassiveState(
-            payload=[
-                {
-                    "slug": "otwarty_transport(2)",
-                    "label": "Otwarty Transport(2)",
-                    "value": "2",
-                    "default_count": 0,
-                    "is_army_rule": False,
-                }
-            ],
-            counts={"otwarty_transport(2)": selected},
-            traits=[],
-        )
+    before = costs.roster_unit_role_totals(
+        roster_unit, {"active": active, "passive": {"otwarty_transport": 0}},
+    )["wojownik"]
+    after = costs.roster_unit_role_totals(
+        roster_unit, {"active": active, "passive": {"otwarty_transport": 1}},
+    )["wojownik"]
 
-    # Patch on role_totals because roster_unit_role_totals (now in role_totals.py)
-    # resolves compute_passive_state via role_totals' own module globals, not
-    # via costs._engine.  Patching costs._engine.compute_passive_state no longer
-    # affects calls inside roster_unit_role_totals after the Section 9 extraction.
-    #
-    # The former ability_cost_from_name patch is intentionally removed: it was
-    # targeting costs._engine and had no effect (ability_cost_components_from_name
-    # resolves ability_cost_from_name via abilities.py globals).  The transport
-    # cost delta is recomputed dynamically in _effective_passive_cost regardless
-    # of what _passive_entries stores as entry["cost"], so no ability-cost mock
-    # is needed.
-    monkeypatch.setattr(costs.role_totals, "compute_passive_state", _mock_passive_state)
-
-    totals_with_transport = costs.roster_unit_role_totals(
-        roster_unit,
-        {"active": {str(active.id): 1}, "passive": {"otwarty_transport(2)": 1}},
-    )
-    totals_without_transport = costs.roster_unit_role_totals(
-        roster_unit,
-        {"active": {str(active.id): 1}, "passive": {"otwarty_transport(2)": 0}},
-    )
-
-    assert totals_with_transport["wojownik"] - totals_without_transport["wojownik"] == pytest.approx(8.5)
+    assert after - before == pytest.approx(2 * 4.25 * 1.075, abs=0.01)
 
 
 def test_total_mode_binary_passive_okopany_scales_with_unit_model_count() -> None:
@@ -662,6 +638,8 @@ def test_total_mode_binary_passive_okopany_scales_with_unit_model_count() -> Non
         defense=unit.defense,
         weapons=[],
     )
-    expected_delta = per_model_cost * 10
+    effective_toughness = 2 * 1.25
+    assert per_model_cost == 2  # catalog rate quoted for raw toughness
+    expected_delta = effective_toughness * (10 + 10 * effective_toughness / 100)
 
-    assert totals_with["wojownik"] - totals_without["wojownik"] == pytest.approx(expected_delta)
+    assert totals_with["wojownik"] - totals_without["wojownik"] == pytest.approx(expected_delta, abs=0.01)

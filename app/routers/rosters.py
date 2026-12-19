@@ -31,6 +31,7 @@ from ..paths import TEMPLATES_DIR
 from ..security import get_current_user
 from ..services import ability_registry, collection_match, costs, utils
 from ..services.costs.budget import require_model_count
+from ..services.costs.weapons import attack_quality
 from ..services.roster_grouping import group_available_units, group_roster_items
 from ..services.rules import unit_is_hero
 
@@ -258,114 +259,25 @@ def _classification_map(
     roster_units: list[models.RosterUnit],
     loadouts: Mapping[int, dict[str, Any] | None],
 ) -> tuple[dict[int, dict[str, Any] | None], dict[int, dict[str, float]]]:
-    units_by_id: dict[int, models.RosterUnit] = {
-        ru.id: ru for ru in roster_units if ru.id is not None
-    }
-    totals_by_id: dict[int, dict[str, float]] = {}
-    classifications: dict[int, dict[str, Any] | None] = {}
-    melee_vectors_by_id: dict[int, list[float]] = {}
+    from ..services.costs.roster import roster_group_costs
 
-    # Phase 1: independent per-unit role totals + melee vectors (no
-    # cross-unit influence yet -- group pooling happens in Phase 1.5 below).
-    for unit_id, roster_unit in units_by_id.items():
-        loadout_payload = loadouts.get(unit_id)
-        quote = _internal_roster_unit_quote(roster_unit, loadout_payload)
-        totals_by_id[unit_id] = {
-            "wojownik": float(quote.get("warrior_total") or 0.0),
-            "strzelec": float(quote.get("shooter_total") or 0.0),
+    prices = roster_group_costs(roster_units, loadouts)
+    classifications = {}
+    totals = {}
+    for unit_id, price in prices.items():
+        classifications[unit_id] = _classification_from_totals(
+            price.warrior_group_total,
+            price.shooter_group_total,
+            chosen_role=price.role,
+        )
+        if classifications[unit_id] is not None:
+            classifications[unit_id]["weapon_balance"] = price.member.weapon_balance(price.role)
+            classifications[unit_id]["weapon_cost"] = round(price.member.weapon_cost(price.role), 2)
+        totals[unit_id] = {
+            "wojownik": price.member.total("wojownik"),
+            "strzelec": price.member.total("strzelec"),
         }
-        melee_vectors_by_id[unit_id] = [
-            float(v) for v in (quote.get("melee_per_model") or [])
-        ]
-
-    # Group membership: base (non-hero) unit + its attached heroes share one
-    # anchor. Used both by Phase 1.5 (melee pool) and Phase 2 (role decision)
-    # below.
-    group_members: dict[int, list[int]] = {}
-    for unit_id, roster_unit in units_by_id.items():
-        parent_id = getattr(roster_unit, "parent_roster_unit_id", None)
-        anchor = unit_id
-        if parent_id is not None and parent_id in units_by_id:
-            anchor = parent_id
-        group_members.setdefault(anchor, []).append(unit_id)
-
-    # Phase 1.5: pool melee vectors across each group (base unit + attached
-    # heroes) and re-rank crowding factors over the POOLED pool, using the
-    # BASE unit's base_size for the limits (heroes never change the limits,
-    # but their models join the shared pool -- HANDOFF_rozmiar-podstawki.md
-    # decision "limity z oddzialu bazowego"). Grouped members' totals are
-    # RECOMPUTED with the pooled factors, overwriting the Phase 1 standalone
-    # values. Standalone units (no attachment either way) are skipped --
-    # their Phase 1 totals (self-computed factors) are already correct.
-    for anchor_id, member_ids in group_members.items():
-        if len(member_ids) <= 1:
-            continue
-        # Deterministic order (anchor/base unit first, then heroes by id) so
-        # tie-breaking inside melee_crowding_factors is stable across calls.
-        ordered_ids = [anchor_id] + sorted(mid for mid in member_ids if mid != anchor_id)
-        pooled_vector: list[float] = []
-        member_slices: dict[int, tuple[int, int]] = {}
-        for mid in ordered_ids:
-            vector = melee_vectors_by_id.get(mid) or []
-            start = len(pooled_vector)
-            pooled_vector.extend(vector)
-            member_slices[mid] = (start, len(pooled_vector))
-        if not pooled_vector:
-            continue
-        anchor_unit = getattr(units_by_id.get(anchor_id), "unit", None)
-        anchor_base_size = getattr(anchor_unit, "base_size", None)
-        pooled_factors = costs.melee_crowding_factors(pooled_vector, anchor_base_size)
-        for mid in member_ids:
-            start, end = member_slices.get(mid, (0, 0))
-            member_factors = pooled_factors[start:end]
-            if not member_factors:
-                continue
-            loadout_payload = loadouts.get(mid)
-            quote = _internal_roster_unit_quote(
-                units_by_id[mid], loadout_payload, melee_factors_override=member_factors
-            )
-            totals_by_id[mid] = {
-                "wojownik": float(quote.get("warrior_total") or 0.0),
-                "strzelec": float(quote.get("shooter_total") or 0.0),
-            }
-
-    # Phase 2: join heroes with their parent unit and decide the Wojownik /
-    # Strzelec classification once per group from the *summed* role totals.
-    # This is the sole documented exception to the rule that the cost of one
-    # roster unit must not depend on another (joined hero + unit share the
-    # role decision, even though individual role totals stay independent).
-    for anchor_id, member_ids in group_members.items():
-        warrior_sum = sum(
-            float(totals_by_id.get(mid, {}).get("wojownik") or 0.0)
-            for mid in member_ids
-        )
-        shooter_sum = sum(
-            float(totals_by_id.get(mid, {}).get("strzelec") or 0.0)
-            for mid in member_ids
-        )
-        anchor_unit = units_by_id.get(anchor_id)
-        anchor_loadout = loadouts.get(anchor_id) if anchor_unit is not None else None
-        fallback_slug = _classification_fallback_slug(
-            anchor_loadout if isinstance(anchor_loadout, dict) else None
-        )
-        group_classification = _classification_from_totals(
-            warrior_sum,
-            shooter_sum,
-            fallback=fallback_slug,
-        )
-        for mid in member_ids:
-            if group_classification is None:
-                # Fall back to per-unit classification when the group has no
-                # role-bearing cost at all (rare; preserves prior behaviour).
-                loadout_payload = loadouts.get(mid)
-                classifications[mid] = _roster_unit_classification(
-                    units_by_id[mid], loadout_payload, totals=totals_by_id.get(mid)
-                )
-            else:
-                classifications[mid] = dict(group_classification)
-
-    return classifications, totals_by_id
-
+    return classifications, totals
 
 def _hero_group_partner_ids(
     db: Session,
@@ -413,12 +325,14 @@ def _internal_roster_unit_quote(
     normalized_count = costs.normalize_roster_unit_count(
         getattr(roster_unit, "count", 1), default=1
     )
+    model_loadouts = (loadout or {}).get("_model_loadouts")
     return costs.calculate_roster_unit_quote(
         getattr(roster_unit, "unit", None),
         loadout,
         normalized_count,
         include_item_costs=include_item_costs,
         melee_factors_override=melee_factors_override,
+        model_loadouts=model_loadouts if isinstance(model_loadouts, list) else None,
     )
 
 
@@ -701,9 +615,7 @@ def edit_roster(
                 "classification": classification,
                 "is_hero": is_hero,
                 "unit_flags": _unit_flag_string_with_army(unit),
-                "weapon_cost": _roster_unit_classification_weapon_cost(
-                    roster_unit, applied_loadout
-                ),
+                "weapon_cost": (classification or {}).get("weapon_cost", 0.0),
             }
         )
     # Build hero-attachment frames: heroes attached to a parent are absorbed
@@ -986,9 +898,7 @@ def add_roster_unit(
             weapon_options,
         )
         base_cost_per_model = _base_cost_per_model(unit, classification)
-        weapon_cost_classification = _roster_unit_classification_weapon_cost(
-            roster_unit, loadout_payload
-        )
+        weapon_cost_classification = (quote.get("components") or {}).get("weapon", 0.0)
         roster_item = {
             "id": roster_unit.id,
             "count": roster_unit.count,
@@ -1014,6 +924,7 @@ def add_roster_unit(
             "classification": classification,
             "base_cost_per_model": base_cost_per_model,
             "weapon_cost": weapon_cost_classification,
+            "weapon_balance": quote.get("weapon_balance"),
         }
         payload = {
             "unit": {
@@ -1289,7 +1200,8 @@ def update_roster_unit(
                     )
                 }
                 parsed_loadout, composed_count = collection_match.compose_loadout(
-                    ru.unit, composed_selection, parsed_loadout, owned_by_id
+                    ru.unit, composed_selection, parsed_loadout, owned_by_id,
+                    include_model_loadouts=True,
                 )
                 ru.count = max(int(composed_count), 1)
             loadout = _sanitize_loadout(
@@ -1300,7 +1212,10 @@ def update_roster_unit(
                 active_items=active_items,
                 aura_items=aura_items,
                 passive_items=passive_items,
+                exact_equipment=composed_selection is not None,
             )
+            if composed_selection is not None:
+                loadout["_model_loadouts"] = parsed_loadout["_model_loadouts"]
         else:
             loadout = _roster_unit_loadout(
                 ru,
@@ -1390,9 +1305,8 @@ def update_roster_unit(
                 "selected_active_items": selected_actives,
                 "selected_aura_items": selected_auras,
                 "parent_roster_unit_id": target.parent_roster_unit_id,
-                "weapon_cost": _roster_unit_classification_weapon_cost(
-                    target, loadout_payload
-                ),
+                "weapon_cost": (classification or {}).get("weapon_cost", 0.0),
+                "weapon_balance": (classification or {}).get("weapon_balance"),
             }
 
         unit_payloads = {
@@ -1592,22 +1506,13 @@ def quote_roster_unit(
 
     include_item_costs = request_payload.get("include_item_costs", True) is not False
 
-    quote = costs.calculate_roster_unit_quote(
-        roster_unit.unit,
-        request_payload.get("loadout"),
-        count,
-        include_item_costs=include_item_costs,
-    )
+    from ..services.costs.roster import roster_group_costs
 
-    # When this unit belongs to a hero group (attached hero or parent with heroes),
-    # the Wojownik/Strzelec classification is shared across the group.  Use
-    # _classification_map (the SSOT for group classification) so that the returned
-    # selected_total is always consistent with the roster-list badge.
-    warrior_total = float(quote.get("warrior_total") or 0.0)
-    shooter_total = float(quote.get("shooter_total") or 0.0)
-    selected_role = quote.get("selected_role")
-    selected_total = float(quote.get("selected_total") or 0.0)
-
+    raw_loadout = request_payload.get("loadout")
+    stored_loadout = _parse_loadout_json(roster_unit.extra_weapons_json)
+    quote_loadout = raw_loadout if isinstance(raw_loadout, dict) else stored_loadout
+    stored_profiles = (stored_loadout or {}).get("_model_loadouts")
+    group_price = None
     # Fast-path: standalone heroes (parent_roster_unit_id=None + is_hero) are never
     # in a group — skip the DB round-trip that _hero_group_partner_ids would issue.
     parent_id = getattr(roster_unit, "parent_roster_unit_id", None)
@@ -1656,6 +1561,7 @@ def quote_roster_unit(
                 active_items=c_payload["active_items"],
                 aura_items=c_payload["aura_items"],
                 passive_items=c_payload["passive_items"],
+                exact_equipment=isinstance(stored_profiles, list),
             )
             if isinstance(raw_loadout_dict, dict)
             else _roster_unit_loadout(
@@ -1667,49 +1573,24 @@ def quote_roster_unit(
             )
         )
 
-        classifications, totals_by_id = _classification_map(
-            [roster_unit, *partner_units], loadout_map
+        quote_loadout = loadout_map[roster_unit.id]
+        if isinstance(stored_profiles, list):
+            quote_loadout["_model_loadouts"] = stored_profiles
+        prices = roster_group_costs(
+            [roster_unit, *partner_units],
+            loadout_map,
+            count_overrides={roster_unit.id: count},
         )
-        group_class = classifications.get(roster_unit.id)
-        group_role = (group_class or {}).get("slug") or "wojownik"
-        unit_totals = totals_by_id.get(roster_unit.id, {})
-        warrior_total = float(unit_totals.get("wojownik") or warrior_total)
-        shooter_total = float(unit_totals.get("strzelec") or shooter_total)
-        selected_role = group_role
-        selected_total = round(shooter_total if group_role == "strzelec" else warrior_total, 2)
+        group_price = prices.get(roster_unit.id)
 
-        # When group classification overrides the solo role, item_costs.weapons must be
-        # recomputed with the correct role's traits so the right panel shows accurate
-        # per-weapon costs (e.g. Miecz energetyczny halved when hero classified strzelec
-        # by the group but evaluated solo as wojownik).
-        solo_role = quote.get("selected_role") or "wojownik"
-        if include_item_costs and group_role != solo_role:
-            unit_obj = roster_unit.unit
-            normalized_for_traits = costs.normalize_roster_unit_loadout(
-                unit_obj, request_payload.get("loadout")
-            )
-            passive_for_traits = costs.compute_passive_state(unit_obj, normalized_for_traits)
-            base_traits = list(costs._strip_role_traits(passive_for_traits.traits))
-            group_traits = costs._with_role_trait(base_traits, group_role)
-            weapon_by_id_for_group: dict[int, Any] = {}
-            for link in getattr(unit_obj, "weapon_links", []) or []:
-                wid = getattr(link, "weapon_id", None)
-                weapon = getattr(link, "weapon", None)
-                if wid is None or weapon is None:
-                    continue
-                weapon_by_id_for_group[int(wid)] = weapon
-            dw_id = getattr(unit_obj, "default_weapon_id", None)
-            dw = getattr(unit_obj, "default_weapon", None)
-            if dw_id is not None and dw is not None:
-                weapon_by_id_for_group.setdefault(int(dw_id), dw)
-            corrected_weapons = {
-                str(wid): round(costs.weapon_cost(w, unit_obj.quality, group_traits), 2)
-                for wid, w in weapon_by_id_for_group.items()
-            }
-            existing_item_costs = dict(quote.get("item_costs") or {})
-            existing_item_costs["weapons"] = corrected_weapons
-            quote = {**quote, "item_costs": existing_item_costs}
-
+    quote = costs.calculate_roster_unit_quote(
+        roster_unit.unit,
+        quote_loadout,
+        count,
+        include_item_costs=include_item_costs,
+        group_price=group_price,
+        model_loadouts=stored_profiles if isinstance(stored_profiles, list) else None,
+    )
     return JSONResponse(
         _json_safe(
             {
@@ -1718,11 +1599,13 @@ def quote_roster_unit(
                 "unit_id": roster_unit.id,
                 "count": count,
                 "cost_engine_version": quote.get("cost_engine_version"),
-                "selected_role": selected_role,
-                "warrior_total": warrior_total,
-                "shooter_total": shooter_total,
-                "selected_total": selected_total,
+                "selected_role": quote.get("selected_role"),
+                "warrior_total": quote.get("warrior_total"),
+                "shooter_total": quote.get("shooter_total"),
+                "selected_total": quote.get("selected_total"),
                 "components": quote.get("components") or {},
+                "weapon_balance": quote.get("weapon_balance") or {},
+                "attack_qualities": quote.get("attack_qualities"),
                 "item_costs": quote.get("item_costs") or {},
                 "loadout": quote.get("loadout") or {},
             }
@@ -1750,9 +1633,7 @@ def duplicate_roster_unit(
         extra_weapons_json=roster_unit.extra_weapons_json,
         custom_name=roster_unit.custom_name,
     )
-    clone.cached_cost = roster_unit.cached_cost
-    if clone.cached_cost is None:
-        clone.cached_cost = costs.roster_unit_cost(clone)
+    clone.cached_cost = costs.roster_unit_cost(clone)
     insert_position = (roster_unit.position or 0) + 1
     db.execute(
         update(models.RosterUnit)
@@ -1772,20 +1653,18 @@ def duplicate_roster_unit(
     )
 
 
-def _recompute_all_classifications(
-    db: Session,
+def _recompute_classifications(
     roster: models.Roster,
+    unit_ids: set[int] | None = None,
 ) -> tuple[float, dict[int, float]]:
-    """Apply the hero-group classification policy to every roster unit and
-    refresh ``extra_weapons_json`` + ``cached_cost``. Returns (total_cost, per-unit map).
-    Used by attach/detach because changing group membership can flip the
-    classification (Wojownik/Strzelec) for several units at once."""
+    """Refresh classification and cached prices for complete affected groups."""
+    units = [ru for ru in roster.roster_units if unit_ids is None or ru.id in unit_ids]
     unit_data_cache: dict[int, dict[str, Any]] = {}
     unit_payloads: dict[int, dict[str, Any]] = {}
 
     loadout_map: dict[int, dict[str, Any]] = {}
     role_slug_maps: dict[int, dict[str, str]] = {}
-    for ru in roster.roster_units:
+    for ru in units:
         payload = _unit_payload_cached(ru.unit, unit_data_cache, unit_payloads)
         loadout_map[ru.id] = _roster_unit_loadout(
             ru,
@@ -1796,13 +1675,11 @@ def _recompute_all_classifications(
         )
         role_slug_maps[ru.id] = _role_slug_map(ru.unit)
 
-    classifications, totals_by_id = _classification_map(
-        list(roster.roster_units), loadout_map
-    )
+    classifications, totals_by_id = _classification_map(units, loadout_map)
 
     applied_loadouts: dict[int, dict[str, Any]] = {}
     precomputed_costs: dict[int, float] = {}
-    for ru in roster.roster_units:
+    for ru in units:
         loadout = loadout_map.get(ru.id) or {}
         classification = classifications.get(ru.id)
         applied = _apply_classification_to_loadout(
@@ -1815,7 +1692,7 @@ def _recompute_all_classifications(
             float(totals_by_id.get(ru.id, {}).get(role_slug, 0.0)), 2
         )
 
-    affected_ids = {ru.id for ru in roster.roster_units if ru.id is not None}
+    affected_ids = {ru.id for ru in units if ru.id is not None}
     total_cost, unit_costs = costs.recalculate_roster_costs(
         roster,
         loadout_overrides=applied_loadouts,
@@ -1883,7 +1760,7 @@ def attach_roster_unit(
         )
 
     roster_unit.parent_roster_unit_id = parent_unit.id
-    total_cost, unit_costs = _recompute_all_classifications(db, roster)
+    total_cost, unit_costs = _recompute_classifications(roster)
     db.commit()
     return JSONResponse(
         _json_safe(
@@ -1943,7 +1820,7 @@ def detach_roster_unit(
             )
         )
     roster_unit.parent_roster_unit_id = None
-    total_cost, unit_costs = _recompute_all_classifications(db, roster)
+    total_cost, unit_costs = _recompute_classifications(roster)
     db.commit()
     return JSONResponse(
         _json_safe(
@@ -1973,20 +1850,16 @@ def delete_roster_unit(
 
     accept_header = (request.headers.get("accept") or "").lower()
     wants_json = "application/json" in accept_header
-    removed_cost = float(roster_unit.cached_cost or 0.0)
-    pre_delete_total = (
-        sum(float(ru.cached_cost or 0.0) for ru in roster.roster_units)
-        if wants_json else 0.0
-    )
     removed_position = roster_unit.position or 0
-    # Detach any heroes attached to the unit being deleted (don't rely on
-    # ON DELETE SET NULL because SQLite FK enforcement may not be active).
-    db.execute(
-        update(models.RosterUnit)
-        .where(models.RosterUnit.parent_roster_unit_id == roster_unit.id)
-        .values(parent_roster_unit_id=None)
-    )
-    db.delete(roster_unit)
+    anchor_id = roster_unit.parent_roster_unit_id or roster_unit.id
+    affected_ids = {
+        ru.id for ru in roster.roster_units
+        if ru.id != roster_unit_id and (ru.parent_roster_unit_id or ru.id) == anchor_id
+    }
+    for ru in roster.roster_units:
+        if ru.parent_roster_unit_id == roster_unit_id:
+            ru.parent_roster_unit_id = None
+    roster.roster_units.remove(roster_unit)
     db.flush()
     db.execute(
         update(models.RosterUnit)
@@ -1996,11 +1869,16 @@ def delete_roster_unit(
         )
         .values(position=models.RosterUnit.position - 1)
     )
+    if affected_ids:
+        total_cost, _ = _recompute_classifications(roster, affected_ids)
+    elif wants_json:
+        total_cost = round(sum(float(ru.cached_cost or 0.0) for ru in roster.roster_units), 2)
     db.commit()
     if wants_json:
         return JSONResponse({
             "deleted_roster_unit_id": roster_unit_id,
-            "total_cost": round(pre_delete_total - removed_cost, 2),
+            "total_cost": total_cost,
+            "refresh_roster": bool(affected_ids),
         })
     return RedirectResponse(url=f"/rosters/{roster.id}", status_code=303)
 
@@ -2793,87 +2671,6 @@ def _ability_entries(unit: models.Unit, ability_type: str) -> list[dict]:
     return entries
 
 
-def _roster_unit_weapon_components_sum(
-    roster_unit: models.RosterUnit,
-    applied_loadout: dict[str, Any] | None,
-) -> tuple[float, float]:
-    unit = getattr(roster_unit, "unit", None)
-    if unit is None:
-        return (0.0, 0.0)
-    if not isinstance(applied_loadout, dict):
-        applied_loadout = {}
-    # Use compute_passive_state (like roster_unit_role_totals) to get base
-    # traits without role-classification slugs (wojownik/strzelec).  Using
-    # _unit_army_flags directly would include the unit's own role slug and
-    # halve the wrong weapon type (e.g. strzelec halves melee, but the
-    # classification formula (melee+ranged+max)/2 must receive raw values).
-    passive_state = costs.compute_passive_state(unit, applied_loadout)
-    unit_traits = costs._strip_role_traits(passive_state.traits)
-    weapons_section = applied_loadout.get("weapons") or {}
-    total_mode = applied_loadout.get("mode") == "total"
-    model_count = max(int(getattr(roster_unit, "count", 1) or 1), 1)
-
-    weapons_by_id: dict[int, models.Weapon] = {}
-    for link in getattr(unit, "weapon_links", None) or []:
-        if link.weapon_id is not None and link.weapon is not None:
-            weapons_by_id.setdefault(int(link.weapon_id), link.weapon)
-    default_id = getattr(unit, "default_weapon_id", None)
-    default_w = getattr(unit, "default_weapon", None)
-    if default_id is not None and default_w is not None:
-        weapons_by_id.setdefault(int(default_id), default_w)
-
-    counts_iter: list[tuple[Any, Any]] = []
-    if isinstance(weapons_section, dict):
-        counts_iter = list(weapons_section.items())
-    elif isinstance(weapons_section, list):
-        for entry in weapons_section:
-            if not isinstance(entry, dict):
-                continue
-            wid = (
-                entry.get("weapon_id")
-                or entry.get("id")
-                or entry.get("loadout_key")
-                or entry.get("key")
-            )
-            cnt = entry.get("per_model") if "per_model" in entry else entry.get("count")
-            if wid is not None:
-                counts_iter.append((wid, cnt))
-
-    melee_sum = 0.0
-    ranged_sum = 0.0
-    for raw_id, raw_count in counts_iter:
-        try:
-            weapon_id = int(str(raw_id).split(":", 1)[0])
-        except (TypeError, ValueError):
-            continue
-        try:
-            count = int(raw_count)
-        except (TypeError, ValueError):
-            try:
-                count = int(float(raw_count))
-            except (TypeError, ValueError):
-                continue
-        if count <= 0:
-            continue
-        weapon = weapons_by_id.get(weapon_id)
-        if weapon is None:
-            continue
-        components = costs.weapon_cost_components(weapon, unit.quality, unit_traits)
-        total_count = count if total_mode else count * model_count
-        melee_sum += float(components.get("melee") or 0.0) * total_count
-        ranged_sum += float(components.get("ranged") or 0.0) * total_count
-
-    return (melee_sum, ranged_sum)
-
-
-def _roster_unit_classification_weapon_cost(
-    roster_unit: models.RosterUnit,
-    applied_loadout: dict[str, Any] | None,
-) -> float:
-    melee, ranged = _roster_unit_weapon_components_sum(roster_unit, applied_loadout)
-    return round((melee + ranged + max(melee, ranged)) / 2.0, 2)
-
-
 def _base_cost_per_model(
     unit: models.Unit, classification: dict[str, Any] | None = None
 ) -> float:
@@ -3148,6 +2945,7 @@ def _sanitize_loadout(
     active_items: list[dict] | None = None,
     aura_items: list[dict] | None = None,
     passive_items: list[dict] | None = None,
+    exact_equipment: bool = False,
 ) -> dict[str, Any]:
     resolved_passive_items = (
         passive_items if passive_items is not None else _passive_entries(unit)
@@ -3309,14 +3107,15 @@ def _sanitize_loadout(
         keys = set(defaults_section.keys()) | set(incoming_map.keys())
         for key in keys:
             key_str = str(key)
-            raw_value = incoming_map.get(key_str, defaults_section.get(key_str, 0))
+            default_value = 0 if exact_equipment and section != "passive" else defaults_section.get(key_str, 0)
+            raw_value = incoming_map.get(key_str, default_value)
             try:
                 value = int(raw_value)
             except (TypeError, ValueError, OverflowError):
                 try:
                     value = int(float(raw_value))
                 except (TypeError, ValueError, OverflowError):
-                    value = defaults_section.get(key_str, 0)
+                    value = default_value
             if value < 0:
                 value = 0
             if section == "weapons":
@@ -3374,6 +3173,7 @@ def _roster_unit_loadout(
     passive_items: list[dict] | None = None,
 ) -> dict[str, Any]:
     raw_payload = _parse_loadout_json(roster_unit.extra_weapons_json)
+    stored_profiles = (raw_payload or {}).get("_model_loadouts")
     loadout = _sanitize_loadout(
         roster_unit.unit,
         roster_unit.count,
@@ -3382,7 +3182,10 @@ def _roster_unit_loadout(
         active_items=active_items,
         aura_items=aura_items,
         passive_items=passive_items,
+        exact_equipment=isinstance(stored_profiles, list),
     )
+    if isinstance(stored_profiles, list):
+        loadout["_model_loadouts"] = stored_profiles
 
     return loadout
 
@@ -3423,6 +3226,8 @@ def _classification_from_totals(
     warrior: float,
     shooter: float,
     fallback: str = "wojownik",
+    *,
+    chosen_role: str | None = None,
 ) -> dict[str, Any] | None:
     warrior = max(float(warrior or 0.0), 0.0)
     shooter = max(float(shooter or 0.0), 0.0)
@@ -3432,7 +3237,9 @@ def _classification_from_totals(
     fallback_slug = costs.ability_identifier(fallback)
     if fallback_slug not in costs.ROLE_SLUGS:
         fallback_slug = "wojownik"
-    if warrior > shooter:
+    if chosen_role in costs.ROLE_SLUGS:
+        slug = chosen_role
+    elif warrior > shooter:
         slug = "wojownik"
     elif shooter > warrior:
         slug = "strzelec"
@@ -3703,19 +3510,11 @@ def _roster_unit_export_data(
     aura_labels = _expand_ability_labels(selected_auras)
     active_ability_ids = _expand_ability_ids(selected_actives)
     aura_ability_ids = _expand_ability_ids(selected_auras)
-    # Single quote call services both totals_map (when not pre-supplied)
-    # and selected_total. Previous version called _internal_roster_unit_quote
-    # twice with identical args — wasted ~40-80ms per unit on exports.
-    quote = _internal_roster_unit_quote(roster_unit, loadout)
-    totals_map: Mapping[str, float]
-    if isinstance(totals, Mapping):
-        totals_map = totals
+    if isinstance(totals, Mapping) and classification_data:
+        total_value = float(totals.get(classification_data["slug"]) or 0.0)
     else:
-        totals_map = {
-            "wojownik": float(quote.get("warrior_total") or 0.0),
-            "strzelec": float(quote.get("shooter_total") or 0.0),
-        }
-    total_value = float(quote.get("selected_total") or 0.0)
+        quote = _internal_roster_unit_quote(roster_unit, loadout)
+        total_value = float(quote.get("selected_total") or 0.0)
     rounded_total = utils.round_points(total_value)
 
     active_slugs: list[str] = []
@@ -3747,6 +3546,9 @@ def _roster_unit_export_data(
         return result
 
     is_hero_flag = unit_is_hero(unit, roster_unit, loadout)
+    traits = costs.compute_passive_state(unit, loadout).traits
+    shooting = attack_quality(unit.quality, traits)
+    fighting = attack_quality(unit.quality, traits, melee=True)
     return {
         "instance": roster_unit,
         "unit": unit,
@@ -3754,6 +3556,8 @@ def _roster_unit_export_data(
         "custom_name": (roster_unit.custom_name or "").strip() or None,
         "count": roster_unit.count,
         "quality": unit.quality,
+        "shooting_quality": shooting,
+        "fighting_quality": fighting,
         "defense": unit.defense,
         "toughness": unit.toughness,
         "passive_labels": [label for label in passive_labels if label],

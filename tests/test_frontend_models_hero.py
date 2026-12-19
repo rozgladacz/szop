@@ -39,6 +39,8 @@ const panel = new Element();
 panel.querySelector = key => key === '[data-models-passives]' ? passives : null;
 const editor = new Element();
 const root = new Element();
+const dispatched = [];
+root.dispatchEvent = event => dispatched.push(event);
 root.dataset = {rosterId: '3'};
 root.querySelector = key => ({'[data-roster-editor]': editor,
   '[data-roster-models-toggle]': toggle, '[data-roster-models-panel]': panel,
@@ -57,11 +59,13 @@ const fetch = async (url, options = {}) => {
   })};
   if (url.endsWith('/update')) {
     if (saveResult === 'aborted') throw Object.assign(new Error('aborted'), {name: 'AbortError'});
-    return {ok: saveResult === 'ok', status: 500, json: async () => ({})};
+    const unit = {id: 5, cached_cost: 20};
+    return {ok: saveResult === 'ok', status: 500,
+      json: async () => ({unit, units: [unit, {id: 8, cached_cost: 80}], total_cost: 75})};
   }
   return {ok: true, json: async () => ({})};
 };
-const sandbox = {window, document, fetch, console, URL, FormData, AbortController, setTimeout};
+const sandbox = {window, document, fetch, console, URL, FormData, AbortController, CustomEvent, setTimeout};
 vm.createContext(sandbox);
 for (const file of ['text_parsing.js', 'roster_rendering.js', 'roster_collection_models.js']) {
   vm.runInContext(fs.readFileSync('app/static/js/modules/' + file, 'utf8'), sandbox);
@@ -79,6 +83,7 @@ const walk = node => [node, ...node.children.flatMap(walk)];
   assert.equal(select.children[1].textContent, 'Squad <A>');
   for (const parent of ['8', '']) {
     requests.length = 0;
+    dispatched.length = 0;
     select.value = parent;
     select.listeners.change();
     await tick(); await tick();
@@ -86,10 +91,14 @@ const walk = node => [node, ...node.children.flatMap(walk)];
     assert.equal(requests[0].options.body.get('composed_models_json'),
       JSON.stringify([{id: null, weapons: {}, abilities: [], qty: 1}]));
     if (saveResult === 'ok') {
+      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched[0].type, 'roster:models-saved');
+      assert.deepEqual(dispatched[0].detail.units.map(unit => unit.id), [5, 8]);
       assert.ok(requests[1].url.endsWith(parent ? '/attach' : '/detach'));
       if (parent) assert.equal(JSON.parse(requests[1].options.body).parent_roster_unit_id, 8);
       assert.ok(window.location.href.includes('selected=5'));
     } else {
+      assert.equal(dispatched.length, 0);
       assert.equal(requests.length, 1, 'Failed saves must block attachment and detachment');
       assert.equal(select.disabled, false);
       assert.ok(walk(passives).some(node => String(node.textContent).includes('kompozycję')));

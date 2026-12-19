@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import json
 from dataclasses import dataclass
 from typing import Any, Iterable, List, Mapping
@@ -14,11 +13,12 @@ from . import ability_registry, costs
 class UnitSummary:
     """Light-weight snapshot of a roster entry used for soft validation."""
 
+    id: int | None
+    parent_id: int | None
     name: str
-    models: int
+    toughness: int
     total_cost: float
     active_count: int
-    has_aura: bool
     hero_models: int
 
 
@@ -125,13 +125,6 @@ def _active_count(
     return sum(1 for entry in payload if entry.get("is_default"))
 
 
-def _has_aura(unit: models.Unit) -> bool:
-    return any(
-        getattr(getattr(link, "ability", None), "type", "").casefold() == "aura"
-        for link in _sorted_ability_links(unit)
-    )
-
-
 def _summaries(
     roster: models.Roster, loadouts: Mapping[int, dict[str, Any]] | None = None
 ) -> Iterable[UnitSummary]:
@@ -159,11 +152,12 @@ def _summaries(
         total_cost = float(cost_value)
         active_cnt = _active_count(roster_unit, loadouts)
         summary = UnitSummary(
+            id=getattr(roster_unit, "id", None),
+            parent_id=getattr(roster_unit, "parent_roster_unit_id", None),
             name=getattr(unit, "name", "Jednostka"),
-            models=models_count,
+            toughness=models_count * unit.toughness,
             total_cost=total_cost,
             active_count=active_cnt,
-            has_aura=_has_aura(unit),
             hero_models=(
                 models_count
                 if unit_is_hero(unit, roster_unit, sanitized_loadout)
@@ -178,63 +172,45 @@ def collect_roster_warnings(
     total_cost: float | None = None,
     loadouts: Mapping[int, dict] | None = None,
 ) -> List[str]:
-    config = costs.default_ruleset_config()
-    warnings_cfg = config.get("warnings", {}) if isinstance(config, dict) else {}
-
-    max_models = int(warnings_cfg.get("max_models", 21) or 21)
-    min_unit_cost = float(warnings_cfg.get("min_unit_cost", 50) or 50)
-    max_share = float(warnings_cfg.get("max_share", 0.35) or 0.35)
-    heroes_per_points = int(warnings_cfg.get("heroes_per_points", 500) or 500)
-
     if total_cost is None:
-        total_cost = float(costs.roster_total(roster))
-    else:
-        total_cost = float(total_cost)
-    points_limit = 0.0
+        total_cost, _ = costs.recalculate_roster_costs(roster, loadout_overrides=loadouts)
     try:
-        raw_limit = getattr(roster, "points_limit", 0)
-        if raw_limit:
-            points_limit = float(raw_limit)
+        points_limit = float(getattr(roster, "points_limit", 0) or 0)
     except (TypeError, ValueError):
         points_limit = 0.0
-    effective_total = total_cost
-    if points_limit and points_limit > effective_total:
-        effective_total = points_limit
     summaries = list(_summaries(roster, loadouts))
-
     warnings: List[str] = []
+    unit_count = sum(not unit.hero_models for unit in summaries)
+    if not 4 <= unit_count <= 8:
+        warnings.append(f"[UNITS] Oddziałów {unit_count}, standard: 4–8.")
+    hero_count = sum(unit.hero_models for unit in summaries)
+    if not 1 <= hero_count <= 4:
+        warnings.append(f"[HERO] Bohaterów {hero_count}, standard: 1–4.")
+    if points_limit > 0 and total_cost > points_limit:
+        warnings.append("[LIMIT] Przekroczony limit punktów.")
 
+    attachments: dict[int, list[UnitSummary]] = {}
+    roots: list[UnitSummary] = []
+    known_ids = {summary.id for summary in summaries if summary.id is not None}
     for summary in summaries:
-        if summary.active_count > 1:
-            warnings.append(
-                f"[ACTIVE] Jednostka '{summary.name}' ma więcej niż jedną zdolność aktywną."
-            )
-        if summary.models > max_models:
-            warnings.append(
-                f"[SIZE] Jednostka '{summary.name}' ma {summary.models} modeli (> {max_models})."
-            )
-        if effective_total > 0:
-            share = summary.total_cost / effective_total
-            if share > max_share:
-                warnings.append(
-                    f"[LIMIT] '{summary.name}' kosztuje {summary.total_cost:.0f} pkt (> {int(max_share * 100)}% całości)."
-                )
-            if summary.hero_models <= 0 and summary.total_cost < min_unit_cost:
-                warnings.append(
-                    f"[LIMIT] '{summary.name}' kosztuje {summary.total_cost:.0f} pkt (< {int(min_unit_cost)} pkt)."
-                )
-
-    if heroes_per_points > 0:
-        hero_models = sum(item.hero_models for item in summaries)
-        reference_points = points_limit if points_limit > 0 else total_cost
-        if reference_points <= 0:
-            allowed = 1
+        if summary.parent_id in known_ids:
+            attachments.setdefault(summary.parent_id, []).append(summary)
         else:
-            allowed = max(1, math.ceil(reference_points / heroes_per_points))
-        if hero_models > allowed:
-            warnings.append(
-                f"[HERO] Bohaterów {hero_models}, standard: ≤ {allowed} (1/{heroes_per_points} pkt)."
-            )
+            roots.append(summary)
+        if summary.active_count > 1:
+            warnings.append(f"[ACTIVE] Jednostka '{summary.name}' ma więcej niż jedną zdolność aktywną.")
+
+    group_costs = []
+    for root in roots:
+        members = [root, *attachments.get(root.id, ())]
+        if sum(member.toughness for member in members) > 24:
+            warnings.append(f"[SIZE] Oddział '{root.name}' ma więcej niż 24 Wytrzymałości.")
+        group_costs.append((sum(member.total_cost for member in members), root.name))
+    if group_costs:
+        cheapest, cheap_name = min(group_costs)
+        dearest, dear_name = max(group_costs)
+        if 0 < cheapest and dearest > 4 * cheapest:
+            warnings.append(f"[RATIO] Oddział '{dear_name}' jest ponad 4 razy droższy od '{cheap_name}'.")
 
     return warnings
 

@@ -205,6 +205,18 @@ def _load_roster_for_export(db: Session, roster_id: int) -> models.Roster | None
     return db.scalars(stmt).one_or_none()
 
 
+def _export_quality(entry: dict[str, Any], language: str) -> str | int:
+    quality = entry.get("quality", "-")
+    shooting = entry.get("shooting_quality", quality)
+    fighting = entry.get("fighting_quality", quality)
+    if quality == shooting == fighting:
+        return quality
+    return (
+        f"{quality} ({translate('Strzelanie', language)} {shooting}, "
+        f"{translate('Walka wręcz', language)} {fighting})"
+    )
+
+
 def _export_roster_unit_entries(
     db: Session, roster: models.Roster
 ) -> list[dict[str, Any]]:
@@ -247,8 +259,8 @@ def roster_print(
         raise HTTPException(status_code=404)
     _ensure_roster_view_access(roster, current_user)
 
-    total_cost, _ = costs.recalculate_roster_costs(roster)
     roster_items = _export_roster_unit_entries(db, roster)
+    total_cost = round(sum(item["total_cost"] for item in roster_items), 2)
     roster_groups = group_roster_items(roster_items, roster.army)
     total_cost_rounded = utils.round_points(total_cost)
     spell_entries = _army_spell_entries(roster, roster_items)
@@ -284,8 +296,8 @@ def roster_battle_state(
         raise HTTPException(status_code=404)
     _ensure_roster_view_access(roster, current_user)
 
-    total_cost, _ = costs.recalculate_roster_costs(roster)
     roster_items = _export_roster_unit_entries(db, roster)
+    total_cost = round(sum(item["total_cost"] for item in roster_items), 2)
     for entry in roster_items:
         for weapon in entry.get("weapon_details", []) or []:
             weapon["range_int"] = costs.normalize_range_value(weapon.get("range"))
@@ -491,8 +503,8 @@ def roster_export_list(
         raise HTTPException(status_code=404)
     _ensure_roster_view_access(roster, current_user)
 
-    total_cost, _ = costs.recalculate_roster_costs(roster)
     entries = _export_roster_unit_entries(db, roster)
+    total_cost = round(sum(entry["total_cost"] for entry in entries), 2)
     total_cost_rounded = utils.round_points(total_cost)
 
     spell_entries = _army_spell_entries(roster, entries)
@@ -529,8 +541,8 @@ def roster_pdf(
     _ensure_roster_view_access(roster, current_user)
 
     generated_at = datetime.utcnow()
-    total_cost, _ = costs.recalculate_roster_costs(roster)
     roster_items = _export_roster_unit_entries(db, roster)
+    total_cost = round(sum(item["total_cost"] for item in roster_items), 2)
     total_cost_rounded = utils.round_points(total_cost)
     spell_entries = _army_spell_entries(roster, roster_items)
     army_rules = _army_rule_labels(getattr(roster, "army", None))
@@ -592,7 +604,7 @@ def roster_pdf(
             base_line = f"{t('Jednostka bazowa:')}  {item.get('unit_name') or '-'}"
             line_specs.append((PDF_BASE_FONT, 10, 40, base_line))
         stats_line = (
-            f"{t('Jakość')}: {item.get('quality', '-')} | "
+            f"{t('Jakość')}: {_export_quality(item, language)} | "
             f"{t('Obrona')}: {item.get('defense', '-')} | "
             f"{t('Wytrzymałość')}: {item.get('toughness', '-')}"
         )
@@ -623,7 +635,7 @@ def roster_pdf(
             traits = weapon.get("traits") or "-"
             weapon_line = (
                 f"- {weapon_name} × {count} | {t('Z:')} {range_value} | "
-                f"{t('Ataki')}: {attacks} | AP: {ap_value} | {t('Cechy')}: {traits}"
+                f"{t('Ataki')}: {attacks} | S: {ap_value} | {t('Cechy')}: {traits}"
             )
             for segment in wrap_line(weapon_line):
                 line_specs.append((PDF_BASE_FONT, 10, 50, segment))

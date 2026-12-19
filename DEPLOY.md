@@ -47,11 +47,11 @@ Produkcyjny `docker-compose.yml` uruchamia fabrykę `app.main:public_app`. Konte
 
 Przygotuj bazę SQLite dla publicznej instancji przed uruchomieniem kontenera. Jeśli pliku brakuje, tryb publiczny zatrzyma start, zanim aplikacja skopiuje bazę startową z repozytorium.
 
-Kontener `szop-app` działa za Caddy z repo `brama` w izolowanej sieci `brama-szop`. W `.env` wpisz domenę widoczną w przeglądarce i stały adres Caddy w tej sieci. `localhost` jest potrzebny do healthchecku kontenera.
+Kontener `szop-app` działa za Caddy z repo `brama` w izolowanej sieci `brama-szop`. W `.env` wpisz domenę widoczną w przeglądarce i stały adres Caddy w tej sieci. Healthcheck łączy się przez loopback i używa nazwy hosta z `PUBLIC_ORIGIN`.
 
 ```dotenv
 PUBLIC_ORIGIN=https://twoj-szop.duckdns.org
-TRUSTED_HOSTS=twoj-szop.duckdns.org,localhost
+TRUSTED_HOSTS=twoj-szop.duckdns.org
 SESSION_HTTPS_ONLY=true
 FORWARDED_ALLOW_IPS=172.30.30.10
 REGISTRATION_OPEN=false
@@ -78,7 +78,7 @@ Zostaw jeden kontener aplikacji z jednym workerem. Jeden proces współdzieli li
 
 Po weryfikacji HTTPS, logowania administratora, kopii zapasowej i konfiguracji Caddy ustaw `REGISTRATION_OPEN=true` albo usuń tę zmienną i włącz rejestrację w panelu administratora. Jawna wartość w `.env` ma pierwszeństwo przed panelem. Formularz wymaga pseudonimu i hasła oraz zawiera pole pułapkę dla prostych botów. Na pierwszą turę testów ustaw losowy `PUBLIC_REGISTRATION_CODE` i udostępniaj go zainteresowanym osobno. Sam podpis formularza i pole pułapka ograniczają proste automaty. Rejestracja tworzy do jednego konta na 60 sekund i zatrzymuje się przy 100 kontach. Usuwanie użytkowników przez publiczny panel jest wyłączone, aby prywatne dane nie stały się wspólne. Adresy IP służą aplikacji do krótkotrwałego ograniczania prób w pamięci, baza ich nie zapisuje. Log dostępu Uvicorn jest wyłączony w obrazie. Caddy ma niezależny log dostępu, który może zawierać IP i parametry URL. Jeśli potrzebujesz logu, skonfiguruj odfiltrowanie tych pól, krótki okres przechowywania i ograniczony dostęp do plików. [Filtrowanie logów Caddy](https://caddyserver.com/docs/caddyfile/directives/log)
 
-Do publicznych testów użyj obrazu z FastAPI 0.162.3, Starlette 1.9.0, `python-multipart` 0.0.32 i Jinja2 3.1.6. Te wersje obejmują poprawki dla zgłoszonych problemów z parsowaniem formularzy i plikami statycznymi. Po zbudowaniu obrazu sprawdź logowanie, rejestrację, limit prób i brak niepotrzebnych danych w logach Caddy. [Komunikaty bezpieczeństwa Starlette](https://github.com/Kludex/starlette/security/advisories) · [Komunikaty bezpieczeństwa python-multipart](https://github.com/Kludex/python-multipart/security/advisories) · [Jinja 3.1.6](https://github.com/pallets/jinja/releases/tag/3.1.6)
+Zależności wydania są przypięte w `requirements.txt`. Przed wdrożeniem sprawdź logowanie, rejestrację, limit prób i zakres danych w logach Caddy. [Komunikaty bezpieczeństwa FastAPI](https://github.com/fastapi/fastapi/security/advisories) · [Komunikaty bezpieczeństwa Starlette](https://github.com/Kludex/starlette/security/advisories) · [Komunikaty bezpieczeństwa python-multipart](https://github.com/Kludex/python-multipart/security/advisories)
 
 W trybie publicznym hasło gracza ma od 8 do 128 znaków. Dla administratorów minimum wynosi 15 znaków.
 
@@ -129,7 +129,7 @@ Do lokalnego sprawdzenia chronionej rejestracji uruchom osobny proces Uvicorna z
 
 ## Aktualizacja
 
-Przed aktualizacją zapisz bieżący tag lub digest `SZOP_IMAGE` i wykonaj backup. Następnie:
+Przed aktualizacją zapisz bieżący tag lub digest `SZOP_IMAGE` i wykonaj backup. Przy przejściu na `1.4.0` zachowaj kopię bazy sprzed startu nowego obrazu. Pierwsze uruchomienie przeliczy zapisane ceny według zasad SZOP v2. Przy powrocie do poprzedniego obrazu przywróć razem z nim tę kopię bazy zgodnie z procedurą przywracania poniżej.
 
 ```bash
 cd /srv/szop

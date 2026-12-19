@@ -113,7 +113,7 @@ STRATEGIC_SUPPORTS: List[StrategicCard] = [
     ),
         StrategicCard(
         'bonus-ap',
-        'Przerwij, +1AP dla aktywnego oddziału w tej aktywacji.',
+        'Przerwij, aby aktywny oddział dostał +1 do Siły w tej aktywacji.',
     ),
 ]
 

@@ -19,6 +19,7 @@ from app.services import ability_registry
 
 CATALOG = Path(__file__).with_name("starter_catalog.json")
 STARTER = CATALOG.parents[1] / "seeds" / "szop.db.seed"
+PATROL_POINTS = 1200
 # Army ID -> ordered unit IDs and model counts. No saved player loadouts.
 DEMO_UNITS = {
     1: {77: 1, 1: 10, 2: 10, 4: 1, 10: 3, 67: 1, 68: 10},
@@ -75,7 +76,7 @@ def _create_examples(session: Session) -> None:
     request = Request({"type": "http", "headers": []})
     for army_id, counts in DEMO_UNITS.items():
         army = session.get(models.Army, army_id)
-        roster = models.Roster(name=f"{army.name} — Patrol", army=army, points_limit=1000)
+        roster = models.Roster(name=f"{army.name} — Patrol", army=army, points_limit=PATROL_POINTS)
         session.add(roster)
         session.flush()
         for unit_id, count in counts.items():

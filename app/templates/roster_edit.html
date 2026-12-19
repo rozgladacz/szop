@@ -226,6 +226,9 @@
                 data-unit-defense="{{ ru.unit.defense }}"
                 data-unit-toughness="{{ ru.unit.toughness }}"
                 data-unit-weapon-cost="{{ item.weapon_cost }}"
+                {% set balance = (item.classification or {}).get('weapon_balance', {}) %}
+                data-weapon-under="{{ 'true' if balance.get('under') else 'false' }}"
+                data-weapon-over="{{ 'true' if balance.get('over') else 'false' }}"
                 data-unit-custom-name="{{ ru.custom_name or '' }}"
                 data-unit-flags='{{ item.unit_flags | default('', true) | e }}'
                 data-is-hero="{{ 'true' if item.is_hero else 'false' }}"

@@ -23,6 +23,7 @@ from .export import (
     _army_rule_labels,
     _army_spell_entries,
     _load_roster_for_export,
+    _export_quality,
 )
 from .rosters import (
     _classification_map,
@@ -67,7 +68,7 @@ def _weapon_details_text(details: list[dict[str, Any]], language: str = 'pl') ->
         ap_value = weapon.get("ap") if weapon.get("ap") is not None else "-"
         traits = weapon.get("traits") or "-"
         lines.append(
-            f"{name} × {count} | {t('Z:')} {range_value} | {t('Ataki')}: {attacks} | AP: {ap_value} | {t('Cechy')}: {traits}"
+            f"{name} × {count} | {t('Z:')} {range_value} | {t('Ataki')}: {attacks} | S: {ap_value} | {t('Cechy')}: {traits}"
         )
     return "\n".join(lines)
 
@@ -114,7 +115,7 @@ def _append_roster_sheet(
             entry.get("unit_name"),
             entry.get("custom_name") or "",
             entry.get("count"),
-            entry.get("quality"),
+            _export_quality(entry, language),
             entry.get("defense"),
             entry.get("toughness"),
             _abilities_text(
@@ -176,7 +177,7 @@ def _append_weapons_sheet(
 ) -> None:
     t = lambda text: translate(text, language)
     sheet = workbook.create_sheet(t("Zbrojownia"))
-    header = [t("Nazwa"), t("Ilość"), t("Zasięg"), t("Ataki"), "AP", t("Cechy")]
+    header = [t("Nazwa"), t("Ilość"), t("Zasięg"), t("Ataki"), t("Siła"), t("Cechy")]
     column_widths = [len(str(value)) for value in header]
 
     if army_rules:
@@ -223,7 +224,6 @@ def export_xlsx(
         raise HTTPException(status_code=404)
     _ensure_roster_view_access(roster, current_user)
 
-    total_cost, _ = costs.recalculate_roster_costs(roster)
     workbook = Workbook()
     unit_cache: dict[int, dict[str, Any]] = {}
     loadouts: dict[int, dict[str, Any]] = {}
@@ -245,6 +245,7 @@ def export_xlsx(
                 totals=totals_by_id.get(unit_id),
             )
         )
+    total_cost = round(sum(entry["total_cost"] for entry in entries), 2)
     spell_entries = _army_spell_entries(roster, entries)
     army_rules = _army_rule_labels(getattr(roster, "army", None))
     language = language_for(request) if request is not None else getattr(current_user, 'preferred_language', None) or 'pl'

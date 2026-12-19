@@ -13,7 +13,7 @@ services:
         required: false   # Przy publicznym dostępie skonfiguruj .env według DEPLOY.md.
     healthcheck:
       test: ["CMD", "python", "-c",
-             "import urllib.request; urllib.request.urlopen('http://localhost:8000/auth/login')"]
+             "import os, urllib.parse, urllib.request; host = urllib.parse.urlsplit(os.getenv('PUBLIC_ORIGIN', '')).netloc or 'localhost'; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/auth/login', headers={'Host': host}), timeout=5)"]
       interval: 30s
       timeout: 10s
       start_period: 20s

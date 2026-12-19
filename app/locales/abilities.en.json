@@ -21,11 +21,11 @@
   },
   "szybki": {
     "name": "Fast",
-    "description": "Moves +2”."
+    "description": "Moves 4” farther in its first action."
   },
   "wolny": {
     "name": "Slow",
-    "description": "Moves -2”."
+    "description": "Moves 2” less in its first action."
   },
   "harcownik": {
     "name": "Skirmisher",
@@ -37,7 +37,7 @@
   },
   "nieruchomy": {
     "name": "Immobile",
-    "description": "Cannot move after deployment and cannot become Pinned. When charging, may attack units within 3”."
+    "description": "Cannot move after deployment and cannot become Pinned."
   },
   "zwinny": {
     "name": "Agile",
@@ -53,7 +53,7 @@
   },
   "samolot": {
     "name": "Aircraft",
-    "description": "You cannot activate a unit without this ability while you have an unactivated unit with it. Its first action must be a Move of 30–36” in a straight line. Cannot control objectives, Charge, or be targeted by Charges or Indirect weapons. Does not block movement or line of sight for other units. Has cover, and units shooting at it have -12” range. Tall, Jump, Agile. If Pinned, discards that state and takes a difficult terrain test."
+    "description": "You cannot activate a unit without this ability while you have an unactivated unit with it. It can move up to 36”. Its first action must be a Move of at least 24”. Cannot control objectives, Charge, or be targeted by Charges or Indirect weapons. Does not block movement or line of sight for other units. Has cover, and units shooting at it have -12” range. Tall, Jump, Agile. If Pinned, discards that state and takes a difficult terrain test."
   },
   "wysoki": {
     "name": "Tall",
@@ -117,7 +117,7 @@
   },
   "waagh": {
     "name": "Isolation",
-    "description": "If your unit is below half its starting Toughness and there is no other friendly unit with this ability within 12”, your attacks have -1 AP and attacks against you have +1 AP."
+    "description": "If your unit is below half its starting Toughness and there is no other friendly unit with this ability within 12”, your attacks have -1 Strength and attacks against you have +1 Strength."
   },
   "ostrozny": {
     "name": "Cautious",
@@ -163,6 +163,14 @@
     "name": "Revenge",
     "description": "Do not allocate wounds immediately; instead, allocate them before Healing during this unit’s activation. The opponent allocates wounds at the normal time, but cannot use wounds allocated earlier."
   },
+  "strzela": {
+    "name": "Shoots",
+    "description": "Makes ranged attacks with Quality X."
+  },
+  "walczy": {
+    "name": "Fights",
+    "description": "Makes melee attacks with Quality X."
+  },
   "dobrze_strzela": {
     "name": "Good Shot",
     "description": "Makes ranged attacks with Quality 4."
@@ -177,7 +185,7 @@
   },
   "odrodzenie": {
     "name": "Regeneration",
-    "description": "At the end of your activation, recover half the unit’s lost Toughness points, rounding up. You may use them to return defeated models from this unit to play if they can be legally deployed."
+    "description": "At the end of its activation, roll one die for each wound the unit can recover. It recovers one wound for each roll of 4+."
   },
   "rezerwa": {
     "name": "Reserve",
@@ -229,7 +237,7 @@
   },
   "usprawnienie": {
     "name": "Enhancement",
-    "description": "Interrupt so that a unit within 12” increases the AP of all its weapons by 1 until the end of the activation."
+    "description": "Interrupt so that a unit within 12” increases the Strength of all its weapons by 1 until the end of the activation."
   },
   "rozkaz": {
     "name": "Command",
@@ -289,7 +297,7 @@
   },
   "impet": {
     "name": "Impact",
-    "description": "Gains +1 AP when charging."
+    "description": "Gains +1 Strength when charging."
   },
   "namierzanie": {
     "name": "Targeting",

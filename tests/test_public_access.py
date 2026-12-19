@@ -109,6 +109,21 @@ def contact_data(client, **extra):
     return {"form_token": token, "body": "Proszę o dostęp", **extra}
 
 
+def test_public_rulebook_downloads_omit_working_files(public_app, tmp_path, monkeypatch):
+    folder = tmp_path / 'docs'
+    folder.mkdir()
+    for filename in ('SZOP.pdf', 'SZOP_EN.pdf', 'SZOP_archive.pdf', 'notes.docx'):
+        (folder / filename).write_bytes(b'fixture')
+    monkeypatch.setattr(main, 'STATIC_DIR', tmp_path)
+    client = browser()
+    listing = client.get('/downloads')
+    assert listing.status_code == 200
+    assert 'SZOP.pdf' in listing.text and 'SZOP_EN.pdf' in listing.text
+    assert 'SZOP_archive.pdf' not in listing.text
+    assert client.get('/static/docs/SZOP.pdf').status_code == 200
+    assert client.get('/static/docs/SZOP_Rozjemca.md').status_code == 404
+
+
 def test_contact_links_follow_registration_state(public_app, monkeypatch):
     client = browser()
     assert 'href="/auth/contact"' in client.get("/downloads").text

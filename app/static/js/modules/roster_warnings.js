@@ -52,7 +52,6 @@
       var count = Math.max(parseInt(item.getAttribute('data-unit-count') || '1', 10) || 1, 1);
       var cost = parseFloat(item.getAttribute('data-unit-cost') || '0') || 0;
       var toughness = parseFloat(item.getAttribute('data-unit-toughness') || '0') || 0;
-      var weaponCost = parseFloat(item.getAttribute('data-unit-weapon-cost') || '0') || 0;
 
       var titleEl = item.querySelector('[data-roster-unit-title]');
       var rawTitle = titleEl ? (titleEl.textContent || '') : (item.getAttribute('data-unit-name') || trUI('Oddział'));
@@ -65,7 +64,8 @@
         count: count,
         cost: cost,
         toughness: toughness * count,  // totalToughness per unit incl all models
-        weaponCost: weaponCost,         // already per-unit-total (from backend classification formula)
+        weaponUnder: item.getAttribute('data-weapon-under') === 'true',
+        weaponOver: item.getAttribute('data-weapon-over') === 'true',
         isHero: isHero,
         isAttached: isAttached,
         parentId: parentId,
@@ -84,7 +84,8 @@
       attached.forEach(function (hero) {
         frame.cost += hero.cost;
         frame.toughness += hero.toughness;
-        frame.weaponCost += hero.weaponCost;
+        frame.weaponUnder ||= hero.weaponUnder;
+        frame.weaponOver ||= hero.weaponOver;
       });
     });
 
@@ -154,12 +155,15 @@
       }
     }
 
-    // 7-8. Mało/dużo broni vs wytrzymałość
+    // The engine compares each model's weapon price with effective Toughness.
     frames.forEach(function (f) {
-      if (f.toughness <= 0) return;
-      if (f.weaponCost < 5 * f.toughness) {
+      if (f.toughness > 24) {
+        warnings.push(trUI('Oddział {name} ma więcej niż 24 Wytrzymałości.', {name: f.name}));
+      }
+      if (f.weaponUnder) {
         warnings.push(trUI('Oddział {name} ma mało broni.', {name: f.name}));
-      } else if (f.weaponCost > 25 * f.toughness) {
+      }
+      if (f.weaponOver) {
         warnings.push(trUI('Oddział {name} ma dużo broni.', {name: f.name}));
       }
     });

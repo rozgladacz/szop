@@ -35,8 +35,10 @@ W Trybie modeli nowa edycja podczas oczekiwania na zapis również blokuje przej
 Eksport XLSX zapisuje nazwy i pozostałe teksty jako komórki tekstowe, także gdy
 zaczynają się od `=` lub przypominają kod błędu Excela. Liczby pozostają liczbami.
 
-`GET /downloads` pokazuje wszystkie bezpośrednie PDF-y z `app/static/docs`,
-w obu językach równocześnie, pod oryginalnymi nazwami. DOCX i podkatalogi są pomijane.
+Publiczny `GET /downloads` i publiczne zasoby statyczne udostępniają bieżące
+podręczniki `SZOP.pdf` oraz `SZOP_EN.pdf`. Instalacja lokalna pokazuje
+bezpośrednie PDF-y z `app/static/docs` pod oryginalnymi nazwami. Kontener zawiera
+tylko dwa PDF-y przeznaczone do publikacji.
 
 ## Weryfikacja
 

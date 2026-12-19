@@ -261,6 +261,9 @@
         <div class="stat-box">
           <div class="stat-label">Jakość</div>
           <div class="stat-value">{{ member.quality }}</div>
+          {% if member.shooting_quality is defined and (member.shooting_quality != member.quality or member.fighting_quality != member.quality) %}
+          <div class="small">{{ t("Strzelanie") }} {{ member.shooting_quality }} · {{ t("Walka wręcz") }} {{ member.fighting_quality }}</div>
+          {% endif %}
         </div>
         <div class="stat-box">
           <div class="stat-label">Obrona</div>

@@ -229,6 +229,10 @@ def _active_traits_from_payload(
         if selected <= 0:
             continue
         value = entry.get("value")
+        # Older flags store the parameter in the token itself, e.g.
+        # Otwarty Transport(2), instead of the current slug=value form.
+        if value is None and slug.endswith(")") and "(" in slug:
+            value = slug.partition("(")[2][:-1]
         if isinstance(value, bool):
             if value:
                 traits.append(target_slug)

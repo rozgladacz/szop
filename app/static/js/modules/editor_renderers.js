@@ -336,7 +336,7 @@ function renderWeaponEditor(
       : '-';
     const apText = option.ap !== undefined && option.ap !== null && option.ap !== '' ? option.ap : 0;
     const traitsText = option.traits ? String(option.traits) : trUI('Brak cech');
-    statsLine.textContent = `${trUI('Zasięg:')} ${rangeText} • ${trUI('Ataki:')} ${attacksText} • AP: ${apText} • ${trUI('Cechy:')} ${ruleLabelUI(traitsText)}`;
+    statsLine.textContent = `${trUI('Zasięg:')} ${rangeText} • ${trUI('Ataki:')} ${attacksText} • S: ${apText} • ${trUI('Cechy:')} ${ruleLabelUI(traitsText)}`;
     info.appendChild(statsLine);
     row.appendChild(info);
 

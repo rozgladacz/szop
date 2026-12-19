@@ -107,7 +107,7 @@ def _parse_optional_int(value: str | None) -> int | None:
     try:
         return int(text)
     except ValueError as exc:  # pragma: no cover - validation branch
-        raise ValueError("Nieprawidłowa wartość AP") from exc
+        raise ValueError("Nieprawidłowa wartość Siły") from exc
 
 
 def _trait_base_and_value(trait: str) -> tuple[str, str]:

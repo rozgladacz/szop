@@ -649,8 +649,8 @@ def _weapon_spell_base_details(weapon: models.Weapon) -> tuple[str, str]:
     attack_label = "trafienie" if attacks == 1 else f"{attacks} trafienia"
     range_raw = (weapon.effective_range or "").strip()
     range_label = f"{range_raw}\"" if range_raw else "Wręcz"
-    ap_value = int(getattr(weapon, "effective_ap", 0) or 0)
-    base_label = f"{attack_label} {range_label} AP{ap_value}"
+    strength = int(getattr(weapon, "effective_ap", 0) or 0)
+    base_label = f"{attack_label} {range_label} S{strength}"
     traits = [
         _format_weapon_trait(trait)
         for trait in costs.split_traits(getattr(weapon, "effective_tags", None))
@@ -665,7 +665,7 @@ def _weapon_spell_base_details(weapon: models.Weapon) -> tuple[str, str]:
         description_parts.append(name)
     description_parts.append(f"Zasięg: {range_label}")
     description_parts.append(f"Ataki: {attacks}")
-    description_parts.append(f"AP: {ap_value}")
+    description_parts.append(f"Siła: {strength}")
     if traits:
         description_parts.append(f"Cechy: {', '.join(traits)}")
     notes = (weapon.effective_notes or "").strip()
@@ -856,7 +856,7 @@ def _spell_parse_optional_int(value: str | None) -> int | None:
     try:
         return int(text)
     except ValueError as exc:  # pragma: no cover - validation branch
-        raise ValueError("Nieprawidłowa wartość AP") from exc
+        raise ValueError("Nieprawidłowa wartość Siły") from exc
 
 
 def _spell_trait_base_and_value(trait: str) -> tuple[str, str]:

@@ -10,10 +10,19 @@ from ..i18n import ABILITY_TRANSLATIONS
 
 @lru_cache(maxsize=1)
 def label_dictionary():
-    names = {d.name: ABILITY_TRANSLATIONS[d.slug]['name'] for d in abilities.all_definitions()}
-    names.update({d.slug: ABILITY_TRANSLATIONS[d.slug]['name'] for d in abilities.all_definitions()})
+    names = {
+        key: ABILITY_TRANSLATIONS[definition.slug]['name']
+        for definition in abilities.all_definitions()
+        for key in (definition.name, definition.slug)
+    }
     names.update({'Wojownik': 'Warrior', 'Strzelec': 'Shooter', 'Wręcz': 'Melee', 'pkt': 'pts', 'Zdolność': 'Ability', 'Brak': 'No'})
     return {name.casefold(): translation for name, translation in names.items()}
+
+
+@lru_cache(maxsize=1)
+def _label_pattern() -> re.Pattern[str]:
+    terms = sorted(label_dictionary(), key=len, reverse=True)
+    return re.compile(r'(?<!\w)(' + '|'.join(map(re.escape, terms)) + r')(?!\w)', re.IGNORECASE)
 
 
 @lru_cache(maxsize=4096)
@@ -28,8 +37,7 @@ def ability_label(text: str, language: str = 'pl') -> str:
         prefix, rule = text[1:].split('" ', 1)
         return '"' + prefix + '" ' + ability_label(rule, language)
     names = label_dictionary()
-    pattern = r'(?<!\w)(' + '|'.join(re.escape(k) for k in sorted(names, key=len, reverse=True)) + r')(?!\w)'
-    return re.sub(pattern, lambda match: names[match[0].casefold()], text, flags=re.IGNORECASE)
+    return _label_pattern().sub(lambda match: names.get(match[0].casefold(), match[0]), text)
 
 
 @lru_cache(maxsize=4096)
@@ -94,11 +102,14 @@ def present_data(value, language: str):
 
 
 def javascript_rules(language: str):
-    return [{
-        'slug': d.slug, 'name': d.name, 'description': d.description,
-        'display_name': abilities.find_definition(d.slug, language).name,
-        'display_description': abilities.find_definition(d.slug, language).description,
-    } for d in abilities.all_definitions()]
+    result = []
+    for definition in abilities.all_definitions():
+        localized = abilities.find_definition(definition.slug, language)
+        result.append({
+            'slug': definition.slug, 'name': definition.name, 'description': definition.description,
+            'display_name': localized.name, 'display_description': localized.description,
+        })
+    return result
 
 
 def export_entries(entries, language: str):
@@ -129,16 +140,23 @@ def spell_texts(base_label: str, description: str, kind: str, value, language: s
             label = translate('Trafienie z broni', language) + label[len('trafienie'):]
         label = re.sub(r'^(\d+) trafienia\b', lambda match: translate('{count} trafienia', language, count=match[1]), label)
         # Translate only the generated stats; the prefix and suffix are user text.
-        stats = re.fullmatch(r'(?P<prefix>(?:.* \| )?)Zasięg: (?P<range>[^|]+) \| Ataki: (?P<attacks>\d+) \| AP: (?P<ap>-?\d+)(?P<suffix>.*)', description, re.DOTALL)
+        stats = re.fullmatch(
+            r'(?P<prefix>(?:.* \| )?)Zasięg: (?P<range>[^|]+) \| Ataki: (?P<attacks>\d+)'
+            r' \| (?:AP|Siła): (?P<strength>-?\d+)(?P<suffix>.*)', description, re.DOTALL,
+        )
         if stats:
             suffix = stats['suffix']
-            traits = base_label.partition(f" AP{stats['ap']}")[2].strip()
+            strength = stats['strength']
+            legacy = f' AP{strength}'
+            marker = legacy if legacy in base_label else f' S{strength}'
+            traits = base_label.partition(marker)[2].strip()
+            label = label.replace(marker, f' S{strength}', 1)
             trait_part = ' | Cechy: ' + traits
             if traits and (suffix == trait_part or suffix.startswith(trait_part + ' | ')):
                 suffix = ' | ' + translate('Cechy:', language) + ' ' + ability_label(traits, language) + suffix[len(trait_part):]
             description = (stats['prefix'] + translate('Zasięg:', language) + ' ' + ability_label(stats['range'], language)
                            + ' | ' + translate('Ataki:', language) + ' ' + stats['attacks']
-                           + ' | AP: ' + stats['ap'] + suffix)
+                           + ' | ' + translate('Siła', language) + ': ' + strength + suffix)
         return label, description
     name = base_label.split(':', 1)[0].split('(', 1)[0].strip()
     definition = abilities.find_definition(abilities.slug_for_name(name) or '')

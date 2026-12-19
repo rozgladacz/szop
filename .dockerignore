@@ -8,6 +8,7 @@
 
 # Dane runtime — wolumen Docker zastąpi zawartość /app/data
 data/
+.dev-data/
 *.db
 *.db-wal
 *.db-shm
@@ -24,6 +25,9 @@ HANDOFF.md
 FRICTION_REPORT.md
 README_INTEGRATION.md
 AGENTS.md
+app/static/docs/*
+!app/static/docs/SZOP.pdf
+!app/static/docs/SZOP_EN.pdf
 
 # Python bytecode
 __pycache__/

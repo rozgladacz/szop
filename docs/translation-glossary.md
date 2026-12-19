@@ -4,7 +4,7 @@ Obowiązujące źródło terminologii polsko-angielskiej dla wszystkich kolejnyc
 
 Stosować brytyjską pisownię: Defence, armour, Manoeuvre. Nazwy zdolności, akcji i stanów zapisywać wielką literą jak w zasadach. **Mag = Caster**, liczba mnoga **Casters**; nie używać Wizard ani Mage.
 
-Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znaczenia. Zachowywać parametry X, AP, wartości i jednostki. k6 → d6, k3 → d3; przecinek dziesiętny → kropka. Cel misji to objective, cel ataku to target.
+Runda i tura pozostają odrębnymi terminami. Zachowywać parametr X, skróty z danej wersji, wartości i jednostki. k6 → d6, k3 → d3. Przecinek dziesiętny → kropka. Cel misji to objective, cel ataku to target.
 
 ## Pojęcia i mechanika
 
@@ -17,6 +17,8 @@ Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znacz
 | Wytrzymałość | Toughness |
 | Jakość | Quality |
 | Obrona | Defence |
+| Siła (S) | Strength (S) |
+| modyfikator Siły | Strength modifier |
 | rana | wound |
 | trafienie | hit |
 | atak | attack |
@@ -101,7 +103,7 @@ Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znacz
 | Rozkaz(X) | Command(X) |
 | Radio | Radio |
 | Ratownik | Medic |
-| AP(X) | AP(X) |
+| AP(X) (starsze zasady) | AP(X) |
 | Rozprysk(X) | Blast(X) |
 | Zabójczy(X) | Deadly(X) |
 | Niebezpośredni | Indirect |
@@ -113,7 +115,9 @@ Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znacz
 | Podwójny | Twin |
 | Brutalny | Brutal |
 | Nieporęczny | Unwieldy |
-| Dobrze/źle strzela | Good Shot/Bad Shot |
+| Dobrze/źle strzela (starsze zasady) | Good Shot/Bad Shot |
+| Strzela(X) | Shoots(X) |
+| Walczy(X) | Fights(X) |
 | Delikatny | Fragile |
 | Zemsta | Revenge |
 | Instynkt | Instinct |
@@ -180,5 +184,6 @@ Runda i tura pozostają odrębnymi terminami; nie ujednolicać ich kosztem znacz
 
 ## Ustalenia terminologiczne
 
+- 2026-12-18: aktualne v2 używa **Siły (S) → Strength (S)**. W prozie stosować Strength, w skrótowych zapisach i nagłówkach tabel S. W starszych wersjach stosować AP zgodnie z ich źródłem.
 - 2026-11-18: słownik ustanowiony jako oficjalny standard kolejnych przekładów. Decyzja użytkownika: **Wizard → Caster**, również w liczbie mnogiej i zapisach z parametrem X. Starsze wystąpienia Wizard nie stanowią wzorca.
 - Dopiski „v1” i „v2” w tabeli określają kontekst występowania pojęcia, nie ograniczają stosowania jego tłumaczenia do tej wersji.

@@ -56,6 +56,8 @@
         loadout: payload?.loadout && typeof payload.loadout === 'object' ? payload.loadout : null,
         itemCosts: payload?.item_costs && typeof payload.item_costs === 'object' ? payload.item_costs : null,
         selectedRole: typeof payload?.selected_role === 'string' ? payload.selected_role : null,
+        weaponBalance: payload?.weapon_balance || null,
+        attackQualities: payload?.attack_qualities || null,
       };
     },
     adaptItemCosts(itemCosts) {
@@ -114,33 +116,17 @@ function initRosterEditor() {
           return;
         }
         const data = await response.json();
+        if (data.refresh_roster) {
+          window.location.reload();
+          return;
+        }
         const deletedId = String(data.deleted_roster_unit_id || '');
         if (deletedId) {
           const listElement = rosterListEl || root.querySelector('[data-roster-list]');
           if (listElement) {
             const item = listElement.querySelector(`[data-roster-unit-id="${deletedId}"]`);
             if (item) {
-              // Attached heroes are nested inside the parent's [data-roster-entry].
-              // Removing the entry would also remove the parent — remove just the
-              // hero card itself instead.
-              if (item.hasAttribute('data-roster-attached-hero')) {
-                // Find parent entry before removing the node so we can
-                // clean up grouped styling if no heroes remain.
-                const parentEntry = item.closest('[data-roster-entry]');
-                item.remove();
-                // Remove the grouped CSS class when the last attached hero
-                // is gone so the parent entry reverts to a standalone frame.
-                if (parentEntry) {
-                  const remaining = parentEntry.querySelectorAll('[data-roster-attached-hero]');
-                  if (!remaining.length) {
-                    parentEntry.querySelector('.roster-unit-entry')
-                      ?.classList.remove('roster-unit-entry-grouped');
-                  }
-                }
-              } else {
-                const entry = item.closest('[data-roster-entry]');
-                (entry || item).remove();
-              }
+              (item.closest('[data-roster-entry]') || item).remove();
               // Keep items[] in sync so the "Dołącz do:" dropdown stays accurate.
               const idx = items.indexOf(item);
               if (idx !== -1) items.splice(idx, 1);
@@ -157,9 +143,7 @@ function initRosterEditor() {
           if (emptyEl) emptyEl.classList.remove('d-none');
           if (actionsEl) actionsEl.classList.add('d-none');
         }
-        if (Number.isFinite(data.total_cost)) {
-          updateTotalSummary(data.total_cost);
-        }
+        recalculateTotalFromCachedBadges();
         refreshRosterCountDisplay();
       } catch (err) {
         console.error('Błąd usuwania oddziału', err);
@@ -191,7 +175,6 @@ function initRosterEditor() {
   let refreshCycleVersion = 0;
   let latestAppliedRefreshVersion = 0;
   let latestAuthoritativeRefreshVersion = 0;
-  let rosterRefreshCycleCounter = 0;
   let quoteRefreshTimer = null;
   let activeQuoteController = null;
   let quoteRequestVersion = 0;
@@ -675,6 +658,11 @@ function initRosterEditor() {
       }
     }
     updateMoveButtonStates(listElement);
+  });
+
+  root.addEventListener('roster:models-saved', (event) => {
+    applyServerUpdate(event.detail, null, { syncActiveEditor: false });
+    refreshRosterCountDisplay();
   });
 
   let activeItem = null;
@@ -1461,8 +1449,6 @@ function initRosterEditor() {
     const quality = item.getAttribute('data-unit-quality') || '-';
     const qualityNumeric = Number(quality);
     currentQuality = Number.isFinite(qualityNumeric) ? qualityNumeric : 4;
-    const defense = item.getAttribute('data-unit-defense') || '-';
-    const toughness = item.getAttribute('data-unit-toughness') || '-';
     const countValue = Number(item.getAttribute('data-unit-count') || '1');
     const baseCostValue = Number(item.getAttribute('data-base-cost-per-model') || '0');
     const rosterUnitId = item.getAttribute('data-roster-unit-id');
@@ -1470,9 +1456,7 @@ function initRosterEditor() {
     if (nameEl) {
       nameEl.textContent = unitName;
     }
-    if (statsEl) {
-      statsEl.textContent = `${trUI('Jakość')} ${quality} / ${trUI('Obrona')} ${defense} / ${trUI('Wytrzymałość')} ${toughness}`;
-    }
+    renderUnitStats(item, null);
 
     setCustomName(customName, {
       triggerSave: false,
@@ -1525,7 +1509,7 @@ function initRosterEditor() {
     setSaveStatus(currentSaveStatus);
   }
 
-  function applyServerUpdate(payload, refreshToken = null) {
+  function applyServerUpdate(payload, refreshToken = null, { syncActiveEditor = true } = {}) {
     if (!payload || typeof payload !== 'object') {
       return;
     }
@@ -1590,6 +1574,7 @@ function initRosterEditor() {
       if (typeof unitData.weapon_cost === 'number' && Number.isFinite(unitData.weapon_cost)) {
         targetItem.setAttribute('data-unit-weapon-cost', String(unitData.weapon_cost));
       }
+      applyWeaponBalance(targetItem, unitData.weapon_balance);
       if (unitData.custom_name !== undefined) {
         const serverName = typeof unitData.custom_name === 'string' ? unitData.custom_name : '';
         targetItem.setAttribute('data-unit-custom-name', serverName);
@@ -1651,11 +1636,13 @@ function initRosterEditor() {
         actives: payloadAdapters.adaptAbilityEntries(nextActiveItems, 'active', 'badges.active_items'),
         auras: payloadAdapters.adaptAbilityEntries(nextAuraItems, 'aura', 'badges.aura_items'),
       });
-      if (isActiveMatch) {
+      if (isActiveMatch && syncActiveEditor) {
         suppressNextBadgeRefresh = true;
         skipCostDisplayLoading = true;
         syncEditorFromItem(targetItem, { preserveAutoSave: true });
         suppressNextBadgeRefresh = false;
+      } else if (isActiveMatch && hasServerCachedCost) {
+        renderActiveCost(serverCachedCost);
       }
     };
 
@@ -1680,14 +1667,6 @@ function initRosterEditor() {
         applyUnitData(unitData);
       });
     }
-    let totalCostValue = null;
-    const payloadTotalCost = Number(payload.total_cost);
-    const payloadRosterTotalCost = Number(payload?.roster?.total_cost);
-    if (Number.isFinite(payloadTotalCost)) {
-      totalCostValue = payloadTotalCost;
-    } else if (Number.isFinite(payloadRosterTotalCost)) {
-      totalCostValue = payloadRosterTotalCost;
-    }
     const fallbackServerVersion = nextRefreshVersion();
     const serverRefreshToken = normalizeRosterRefreshCycleToken(
       refreshToken || {
@@ -1697,10 +1676,9 @@ function initRosterEditor() {
       },
       fallbackServerVersion,
     );
-    refreshRosterCostBadges({
-      totalOverride: Number.isFinite(totalCostValue) ? totalCostValue : null,
-      recomputeItems: false,
-    }, serverRefreshToken);
+    // The response only reprices affected units. Its total may include older
+    // costs for other units, whose current quotes are already on the cards.
+    refreshRosterCostBadges({ recomputeItems: false }, serverRefreshToken);
   }
 
   function serializeQuotePayloadFromState(state, count) {
@@ -1723,6 +1701,24 @@ function initRosterEditor() {
     }
     costBadgeEl.classList.toggle('opacity-50', status === 'loading');
     costBadgeEl.classList.toggle('text-bg-danger', status === 'error');
+  }
+
+  function applyWeaponBalance(item, balance) {
+    if (!item || !balance) return;
+    item.setAttribute('data-weapon-under', String(balance.under === true));
+    item.setAttribute('data-weapon-over', String(balance.over === true));
+  }
+
+  function renderUnitStats(item, attackQualities) {
+    if (!item || !statsEl) return;
+    const quality = item.getAttribute('data-unit-quality') || '-';
+    const defense = item.getAttribute('data-unit-defense') || '-';
+    const toughness = item.getAttribute('data-unit-toughness') || '-';
+    let qualityText = `${trUI('Jakość')} ${quality}`;
+    if (attackQualities && (attackQualities.ranged !== Number(quality) || attackQualities.melee !== Number(quality))) {
+      qualityText += ` (${trUI('Strzelanie')} ${attackQualities.ranged}, ${trUI('Walka wręcz')} ${attackQualities.melee})`;
+    }
+    statsEl.textContent = `${qualityText} / ${trUI('Obrona')} ${defense} / ${trUI('Wytrzymałość')} ${toughness}`;
   }
 
   function getLastKnownItemCost(item) {
@@ -1797,15 +1793,8 @@ function initRosterEditor() {
     return total;
   }
 
-  function refreshRosterCostBadges(options = null, cycleToken = null) {
-    const normalizedOptions = options && typeof options === 'object'
-      ? options
-      : { totalOverride: options };
-    const totalOverride = Number.isFinite(normalizedOptions.totalOverride)
-      ? normalizedOptions.totalOverride
-      : null;
-    const recomputeItems = normalizedOptions.recomputeItems !== false;
-    const changedUnitId = normalizedOptions.changedUnitId || null;
+  function refreshRosterCostBadges(options = {}, cycleToken = null) {
+    const { recomputeItems = true, changedUnitId = null } = options || {};
     const normalizedToken = normalizeRosterRefreshCycleToken(cycleToken, nextRefreshVersion());
     if (normalizedToken.dedupeKey && normalizedToken.dedupeKey === lastRefreshRosterCostCycleToken) {
       return;
@@ -1813,13 +1802,12 @@ function initRosterEditor() {
     if (refreshRosterCostBadgesInProgress) {
       const pendingToken = normalizeRosterRefreshCycleToken(pendingRefreshCycleToken, -Infinity);
       if (!pendingRefreshCycleToken || normalizedToken.version >= pendingToken.version) {
-        pendingRefreshOptions = normalizedOptions;
+        pendingRefreshOptions = options;
         pendingRefreshCycleToken = normalizedToken;
       }
       return;
     }
 
-    const currentRefreshCycle = ++rosterRefreshCycleCounter;
     refreshRosterCostBadgesInProgress = true;
     (async () => {
       try {
@@ -1829,34 +1817,10 @@ function initRosterEditor() {
         }
 
         const rosterItems = Array.from(listElement.querySelectorAll('[data-roster-item]'));
-        if (!rosterItems.length) {
-          if (Number.isFinite(totalOverride)) {
-            const decision = applyRefreshPriority(normalizedToken);
-            if (decision.apply) {
-              updateTotalSummary(totalOverride);
-            }
-          }
-          return;
-        }
-
         if (!recomputeItems) {
-          const decision = applyRefreshPriority(normalizedToken);
-          if (!decision.apply) {
-            return;
+          if (applyRefreshPriority(normalizedToken).apply) {
+            recalculateTotalFromCachedBadges();
           }
-          if (Number.isFinite(totalOverride)) {
-            updateTotalSummary(totalOverride);
-            return;
-          }
-          const summedTotal = rosterItems.reduce((sum, item) => {
-            const value = Number(item?.getAttribute?.('data-unit-cost'));
-            return Number.isFinite(value) ? sum + value : sum;
-          }, 0);
-          const expectedSingleUnitTotal = rosterItems.length === 1
-            ? Number(rosterItems[0].getAttribute('data-unit-cost'))
-            : null;
-          const safeTotal = Number.isFinite(expectedSingleUnitTotal) ? expectedSingleUnitTotal : summedTotal;
-          updateTotalSummary(safeTotal);
           return;
         }
 
@@ -1867,18 +1831,12 @@ function initRosterEditor() {
           if (changedItem) {
             setRosterItemCostStatus(changedItem, 'loading');
           }
-          const cachedTotal = rosterItems.reduce((sum, item) => {
-            const value = Number(item?.getAttribute?.('data-unit-cost'));
-            return Number.isFinite(value) ? sum + value : sum;
-          }, 0);
-          const decision = applyRefreshPriority(normalizedToken);
-          if (decision.apply) {
-            updateTotalSummary(cachedTotal);
+          if (applyRefreshPriority(normalizedToken).apply) {
+            recalculateTotalFromCachedBadges();
           }
           return;
         }
 
-        let aggregatedTotal = 0;
         const refreshConcurrencyLimit = 5;
         for (let startIndex = 0; startIndex < rosterItems.length; startIndex += refreshConcurrencyLimit) {
           const batchItems = rosterItems.slice(startIndex, startIndex + refreshConcurrencyLimit);
@@ -1902,6 +1860,7 @@ function initRosterEditor() {
                 item,
                 rosterUnitId,
                 total: quote.total,
+                weaponBalance: quote.weaponBalance,
               };
             }),
           );
@@ -1915,6 +1874,7 @@ function initRosterEditor() {
             let total = Number.NaN;
             if (result.status === 'fulfilled') {
               total = Number(result.value?.total);
+              applyWeaponBalance(item, result.value?.weaponBalance);
               setRosterItemCostStatus(item, 'ready');
             } else {
               const knownTotal = getLastKnownItemCost(item);
@@ -1934,26 +1894,11 @@ function initRosterEditor() {
               badgeEl.textContent = `${formatted} ${trUI('pkt')}`;
             }
             item.setAttribute('data-unit-cost', String(total));
-            aggregatedTotal += total;
           });
         }
 
-        const decision = applyRefreshPriority(normalizedToken);
-        if (!decision.apply) {
-          return;
-        }
-        if (Number.isFinite(totalOverride)) {
-          const expectedSingleUnitTotal = rosterItems.length === 1
-            ? Number(rosterItems[0].getAttribute('data-unit-cost'))
-            : null;
-          const safeTotal = Number.isFinite(expectedSingleUnitTotal) ? expectedSingleUnitTotal : totalOverride;
-          updateTotalSummary(safeTotal);
-        } else if (Number.isFinite(aggregatedTotal)) {
-          const expectedSingleUnitTotal = rosterItems.length === 1
-            ? Number(rosterItems[0].getAttribute('data-unit-cost'))
-            : null;
-          const safeTotal = Number.isFinite(expectedSingleUnitTotal) ? expectedSingleUnitTotal : aggregatedTotal;
-          updateTotalSummary(safeTotal);
+        if (applyRefreshPriority(normalizedToken).apply) {
+          recalculateTotalFromCachedBadges();
         }
       } finally {
         refreshRosterCostBadgesInProgress = false;
@@ -1973,18 +1918,12 @@ function initRosterEditor() {
 
   function recalculateTotalFromCachedBadges() {
     const listElement = rosterListEl || ensureRosterList();
-    if (!listElement) return;
-    const items = Array.from(listElement.querySelectorAll('[data-roster-item]'));
-    if (!items.length) return;
+    const items = Array.from(listElement?.querySelectorAll('[data-roster-item]') || []);
     const summedTotal = items.reduce((sum, item) => {
-      const v = Number(item?.getAttribute?.('data-unit-cost'));
-      return Number.isFinite(v) ? sum + v : sum;
+      const cost = Number(item.getAttribute('data-unit-cost'));
+      return Number.isFinite(cost) ? sum + cost : sum;
     }, 0);
-    const expectedSingleUnitTotal = items.length === 1
-      ? Number(items[0].getAttribute('data-unit-cost'))
-      : null;
-    const safeTotal = Number.isFinite(expectedSingleUnitTotal) ? expectedSingleUnitTotal : summedTotal;
-    updateTotalSummary(safeTotal);
+    updateTotalSummary(summedTotal);
   }
 
 
@@ -2044,6 +1983,8 @@ function initRosterEditor() {
             lastSelectedRole = quote.selectedRole;
           }
           renderEditors();
+          applyWeaponBalance(activeItem, quote.weaponBalance);
+          renderUnitStats(activeItem, quote.attackQualities);
           setCostDisplayStatus('ready');
           renderActiveCost(quote.total);
           setRosterItemCostStatus(activeItem, 'ready');
@@ -2095,8 +2036,6 @@ function initRosterEditor() {
       suppressNextBadgeRefresh = false;
     } else {
       refreshRosterCostBadges({
-        totalOverride: null,
-        recomputeItems: true,
         changedUnitId: activeId || null,
       }, stateChangeCycleToken);
     }
@@ -2327,11 +2266,7 @@ function renderEditors() {
           : (data.unit ?? null);
         // Apply update for the departing unit only — omit `units` so sibling
         // data is never processed and the active editor is left untouched.
-        applyServerUpdate({
-          unit: departingData,
-          total_cost: data.total_cost,
-          roster: data.roster,
-        });
+        applyServerUpdate({ unit: departingData });
         // applyServerUpdate updates badge content but not the loading class;
         // explicitly clear it so the badge doesn't stay semi-transparent.
         if (departingUnitId) {

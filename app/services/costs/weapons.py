@@ -33,7 +33,6 @@ from ._engine import (
     OVERCHARGE_MULTIPLIER,
     PENETRATING_MULTIPLIER,
     UNWIELDY_RANGE_PENALTY,
-    WAAGH_AP_MODIFIER,
 )
 from .primitives import (
     ability_identifier,
@@ -45,6 +44,23 @@ from .primitives import (
     range_multiplier,
     split_traits,
 )
+
+
+def attack_quality(quality: int, traits: Sequence[str], *, melee: bool = False) -> int:
+    """Resolve the unit's attack quality before a weapon's own modifiers."""
+    identifiers = {ability_identifier(trait) for trait in traits}
+    if not melee:
+        if "zle_strzela" in identifiers:
+            quality = 5
+        if "dobrze_strzela" in identifiers:
+            quality = 4
+    expected = "walczy" if melee else "strzela"
+    for trait in traits:
+        if ability_identifier(trait) == expected:
+            value = extract_number(trait)
+            if 2 <= value <= 6:
+                quality = int(value)
+    return quality
 
 
 def _weapon_cost(
@@ -64,7 +80,6 @@ def _weapon_cost(
     range_mod = range_multiplier(range_value)
     ap_mod = lookup_with_nearest(AP_BASE, base_ap)
     mult = 1.0
-    q = int(quality)
     range_bonus = 0.0
     range_penalty = 0.0
 
@@ -74,10 +89,7 @@ def _weapon_cost(
         if identifier:
             unit_set.add(identifier)
     melee = range_value == 0
-
-    waagh_penalty = 0.0
-    if "waagh" in unit_set:
-        waagh_penalty = lookup_with_nearest(WAAGH_AP_MODIFIER, base_ap)
+    q = attack_quality(int(quality), unit_traits, melee=melee)
 
     if melee and "furia" in unit_set:
         post_clamp_hit_bonus += 0.65
@@ -95,14 +107,8 @@ def _weapon_cost(
         post_clamp_hit_bonus += 0.5
     if "ostrozny" in unit_set:
         base_hit_bonus += lookup_with_nearest(CAUTIOUS_HIT_BONUS, range_value)
-    if not melee and "wojownik" in unit_set:
-        mult *= 0.5
-    if melee and "strzelec" in unit_set:
-        mult *= 0.5
-    if not melee and "zle_strzela" in unit_set:
-        q = 5
-    if not melee and "dobrze_strzela" in unit_set:
-        q = 4
+    if (melee and "wojownik" in unit_set) or (not melee and "strzelec" in unit_set):
+        mult *= 2.0
     if "zemsta" in unit_set:
         mult *= 1.2
     if "rezerwa" in unit_set:
@@ -183,7 +189,7 @@ def _weapon_cost(
             range_penalty += lookup_with_nearest(UNWIELDY_RANGE_PENALTY, range_value)
         elif norm in {"podkrecenie", "overcharge", "overclock"}:
             overcharge = True
-        elif norm in {"burzaca"}:
+        elif ability_identifier(trait) == "burzaca":
             mult *= 1.5
         elif norm in {"unik", "przewidywalny"}:
             mult *= 1.2
@@ -192,9 +198,6 @@ def _weapon_cost(
         elif melee and norm in {"porazenie"}:
             mult *= 1.1
 
-    if waagh_penalty:
-        ap_mod = max(ap_mod - waagh_penalty, 0.0)
-
     if not has_namierzanie:
         base_hit_bonus -= 0.6 if not melee else 0.3
     range_mod = max(range_mod + range_bonus - range_penalty, 0.0)
@@ -202,7 +205,7 @@ def _weapon_cost(
     if finezja:
         post_clamp_hit_bonus += ((7 - q) * (6 - q) ** 2) / 50.0
     chance = base_hit_chance + post_clamp_hit_bonus
-    cost = attacks * 2.0 * range_mod * chance * ap_mod * mult
+    cost = attacks * range_mod * chance * ap_mod * mult
 
     if overcharge and (not assault or range_value != 0):
         cost *= OVERCHARGE_MULTIPLIER
@@ -240,6 +243,14 @@ def weapon_cost_components(
     traits = split_traits(
         getattr(weapon, "effective_tags", None) or getattr(weapon, "tags", "")
     )
+    existing = {ability_identifier(trait) for trait in traits}
+    for unit_trait in unit_traits:
+        if ability_identifier(unit_trait) == "mistrzostwo" and "(" in unit_trait:
+            extra = unit_trait.partition("(")[2].removesuffix(")").strip()
+            identifier = ability_identifier(extra)
+            if identifier and identifier not in existing:
+                traits = [*traits, extra]
+                existing.add(identifier)
     _ea = getattr(weapon, "effective_attacks", None)
     attacks_value = _ea if _ea is not None else getattr(weapon, "attacks", 1.0)
     _eap = getattr(weapon, "effective_ap", None)

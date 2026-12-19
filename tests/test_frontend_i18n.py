@@ -82,6 +82,7 @@ class Element {
  getAttribute(key){return this.attrs[key] || ''}
  setAttribute(key,value){this.attrs[key]=String(value)}
  addEventListener(key,handler){this.listeners[key]=handler}
+ dispatchEvent(){}
  querySelector(){return null}
  querySelectorAll(){return []}
 }
@@ -98,7 +99,7 @@ const fetch = async (url,options={}) => {
  submittedCount=options.body.get('count');
  return new Promise(resolve=>{resolveSave=()=>resolve({ok:true,json:async()=>({})})});
 };
-const sandbox={window:scope,document,fetch,FormData,AbortController,console};
+const sandbox={window:scope,document,fetch,FormData,AbortController,CustomEvent,console};
 vm.runInNewContext(fs.readFileSync('app/static/js/modules/roster_collection_models.js','utf8'),sandbox);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{

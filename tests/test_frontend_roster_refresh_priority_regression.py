@@ -93,3 +93,51 @@ def test_roster_refresh_priority_prefers_newer_authoritative_updates() -> None:
         {"apply": True, "total": 41.0},
         {"apply": False, "total": 41.0},
     ]
+
+
+def test_roster_total_uses_current_cards_after_a_models_save() -> None:
+    script = r"""
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const assert = require('node:assert/strict');
+
+    class Card {
+      constructor(id, cost) {
+        this.attrs = new Map([['data-roster-unit-id', String(id)], ['data-unit-cost', String(cost)]]);
+      }
+      getAttribute(key) { return this.attrs.get(key) ?? null; }
+      setAttribute(key, value) { this.attrs.set(key, value); }
+      querySelector() { return null; }
+    }
+
+    const total = {};
+    let cards = [];
+    const list = {querySelectorAll: selector => selector === '[data-roster-item]' ? cards : []};
+    const listeners = new Map();
+    const root = {
+      dataset: {rosterId: '27'},
+      addEventListener: (name, handler) => listeners.set(name, handler),
+      querySelectorAll: () => [],
+      querySelector: selector => {
+        if (selector === '[data-roster-list]') return list;
+        if (selector === '[data-roster-total]') return total;
+        return cards.find(item => selector.endsWith(`[data-roster-unit-id="${item.getAttribute('data-roster-unit-id')}"]`)) ?? null;
+      },
+    };
+    const sandbox = {console, Element: Card, window: {SZOPI18n: {locale: 'en-US', beforeLanguageChange: []}},
+      document: {querySelector: () => root}};
+    vm.createContext(sandbox);
+    for (const file of MODULE_PATHS) vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox);
+    sandbox.initRosterEditor();
+
+    cards = [new Card(300, 170.92), new Card(301, 315.78), new Card(302, 100)];
+    const unit = {id: 300, count: 9, cached_cost: 187.28};
+    listeners.get('roster:models-saved')({detail: {
+      unit, units: [unit, {id: 302, cached_cost: 90}], total_cost: 549.06,
+    }});
+
+    assert.deepEqual(cards.map(item => item.getAttribute('data-unit-cost')), ['187.28', '315.78', '90']);
+    assert.equal(total.textContent, '593.06');
+    """.replace("MODULE_PATHS", json.dumps([str(path) for path in MODULE_PATHS]))
+    result = subprocess.run([resolve_node_binary(), "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

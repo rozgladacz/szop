@@ -57,6 +57,36 @@ def test_calculate_roster_unit_quote_returns_contract_fields() -> None:
     assert quote["selected_total"] == max(quote["warrior_total"], quote["shooter_total"])
 
 
+def test_v2_assault_weapon_uses_a_different_quality_in_each_mode() -> None:
+    unit = _unit()
+    unit.flags = "Strzela(3),Walczy(5)"
+    unit.default_weapon.tags = "Szturmowa"
+    unit.default_weapon.ap = 0
+
+    quote = costs.calculate_roster_unit_quote(unit, count=1)
+
+    assert quote["attack_qualities"] == {"ranged": 3, "melee": 5}
+    assert quote["selected_role"] == "strzelec"
+    # One ranged attack at 3+ contributes 3.40, a melee attack at 5+
+    # contributes 1.02. Classification doubles only the ranged category.
+    assert quote["item_costs"]["weapons"]["101"] == pytest.approx(7.82)
+    assert quote["components"]["weapon"] == pytest.approx(7.82 * 1.0125, abs=0.01)
+
+
+def test_v2_group_bonus_respects_a_saved_model_loadout() -> None:
+    unit = _unit()
+    loadout = {"mode": "total", "weapons": {"101": 2}}
+    models = [
+        {"weapons": {"101": 2}, "active": {}, "aura": {}},
+        {"weapons": {}, "active": {}, "aura": {}},
+    ]
+    aggregate = costs.calculate_roster_unit_quote(unit, loadout, count=2)
+    composed = costs.calculate_roster_unit_quote(unit, loadout, count=2, model_loadouts=models)
+
+    assert aggregate["components"]["weapon"] == pytest.approx(2 * 3.36 * (2 + 0.025), abs=0.01)
+    assert composed["components"]["weapon"] == pytest.approx(2 * 3.36 * 2 * 1.025, abs=0.01)
+
+
 @pytest.mark.parametrize('mode,count', [('per_model', 1), ('per_model', 3), ('total', 3)])
 @pytest.mark.parametrize('optional', [False, True])
 @pytest.mark.parametrize('flying', [False, True])
@@ -69,10 +99,10 @@ def test_transport_quote_toggle_and_item_delta_include_passive_mobility(mode, co
         unit, loadout={**loadout, 'passive': {**loadout['passive'], 'transport': enabled}},
         count=count, include_item_costs=True,
     ) for enabled in (0, 1)]
-    expected = 11 * (4 if flying else 1) * count
-    assert quotes[1]['selected_total'] - quotes[0]['selected_total'] == pytest.approx(expected)
+    expected = 11 * (4 if flying else 1) * (count + 9 * 1.25 * count / 100)
+    assert quotes[1]['selected_total'] - quotes[0]['selected_total'] == pytest.approx(expected, abs=0.01)
     for quote in quotes:
-        assert quote['item_costs']['passive_deltas']['transport'] == pytest.approx(expected)
+        assert quote['item_costs']['passive_deltas']['transport'] == pytest.approx(expected, abs=0.01)
     unit.flags = 'samolot!'
     without = costs.calculate_roster_unit_quote(unit, loadout=loadout, count=count)
     assert quotes[0]['selected_total'] == without['selected_total']
@@ -103,88 +133,9 @@ def test_calculate_roster_unit_quote_uses_selected_role_variant_components() -> 
     assert quote["selected_total"] == quote["shooter_total"]
     assert quote["selected_role"] == "strzelec"
 
-    base_traits = costs._strip_role_traits(costs.compute_passive_state(_unit(), quote["loadout"]).traits)
-    shooter_traits = costs._with_role_trait(base_traits, "strzelec")
-    expected_base = round(
-        costs.base_model_cost(4, 4, 1, shooter_traits),
-        2,
-    )
-    expected_weapon = round(
-        costs.weapon_cost(_unit().default_weapon, 4, shooter_traits),
-        2,
-    )
-
-    assert quote["components"]["base"] == expected_base
-    assert quote["components"]["weapon"] == expected_weapon
+    assert quote["components"]["base"] == pytest.approx(6.25 * 1.0125, abs=0.01)
+    assert quote["components"]["weapon"] == pytest.approx(3.36 * 2 * 1.0125, abs=0.01)
     assert round(sum(quote["components"].values()), 2) == quote["shooter_total"]
-
-
-def _legacy_section_total(
-    unit: SimpleNamespace,
-    normalized_loadout: dict[str, object],
-    base_traits: list[str],
-    selected_traits: list[str],
-    model_count: int,
-    *,
-    section: str,
-    ability: bool = False,
-) -> float:
-    data = normalized_loadout.get(section)
-    if not isinstance(data, dict):
-        return 0.0
-    mode_total = normalized_loadout.get("mode") == "total"
-    total = 0.0
-    for raw_key, raw_count in data.items():
-        key_str = str(raw_key).strip()
-        if not key_str:
-            continue
-        per_model_count = max(int(raw_count), 0)
-        if per_model_count <= 0:
-            continue
-        multiplier = 1 if mode_total else model_count
-        if ability and any(costs.ability_identifier(trait) == "masywny" for trait in base_traits):
-            multiplier = 1
-        selected_count = per_model_count if mode_total else per_model_count * multiplier
-        if section == "weapons":
-            base_id = key_str.split(":", 1)[0]
-            try:
-                item_id = int(base_id)
-            except (TypeError, ValueError):
-                continue
-            link = next(
-                (
-                    item
-                    for item in getattr(unit, "weapon_links", []) or []
-                    if getattr(item, "weapon_id", None) == item_id
-                    and getattr(item, "weapon", None) is not None
-                ),
-                None,
-            )
-            weapon = getattr(link, "weapon", None)
-            if weapon is None and getattr(unit, "default_weapon_id", None) == item_id:
-                weapon = getattr(unit, "default_weapon", None)
-            if weapon is None:
-                continue
-            total += costs.weapon_cost(weapon, unit.quality, selected_traits) * selected_count
-        else:
-            # Matched by the full "ability_id:value" loadout key — several
-            # links (e.g. multiple "Aura: X" choices) can share one ability
-            # id, so the bare id alone cannot tell them apart.
-            ability_link = next(
-                (
-                    item
-                    for item in getattr(unit, "abilities", []) or []
-                    if costs.ability_link_loadout_key(item) == key_str
-                ),
-                None,
-            )
-            if ability_link is None:
-                continue
-            total += (
-                costs.ability_cost(ability_link, selected_traits, toughness=unit.toughness)
-                * selected_count
-            )
-    return round(total, 2)
 
 
 def test_calculate_roster_unit_quote_preserves_totals_for_suffixed_loadout_keys() -> None:
@@ -216,46 +167,14 @@ def test_calculate_roster_unit_quote_preserves_totals_for_suffixed_loadout_keys(
         "aura": {"202:fearful": 1},
     }
     quote = costs.calculate_roster_unit_quote(unit, loadout=loadout, count=2)
-    normalized_loadout = quote["loadout"]
-    base_traits = costs._strip_role_traits(costs.compute_passive_state(unit, normalized_loadout).traits)
-    selected_role = quote["selected_role"]
-    selected_traits = costs._with_role_trait(base_traits, selected_role)
-    model_count = 2
-
-    expected_weapon = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        model_count,
-        section="weapons",
-    )
-    expected_active = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        model_count,
-        section="active",
-        ability=True,
-    )
-    expected_aura = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        model_count,
-        section="aura",
-        ability=True,
-    )
-
-    assert quote["components"]["weapon"] == expected_weapon
-    assert quote["components"]["active"] == expected_active
-    assert quote["components"]["aura"] == expected_aura
+    assert quote["loadout"]["weapons"] == {"101": 1, "102:alt_profile": 2}
+    assert quote["components"]["weapon"] == pytest.approx(2 * (3.36 + 2 * 5.04) * 2.025, abs=0.01)
+    assert quote["components"]["active"] == pytest.approx(3 * 2.025, abs=0.01)
+    assert quote["components"]["aura"] == pytest.approx(2 * 2.025, abs=0.01)
 
 
 @pytest.mark.parametrize("mode", ["per_model", "total"])
-def test_calculate_roster_unit_quote_matches_legacy_section_totals_regression(mode: str) -> None:
+def test_calculate_roster_unit_quote_premiums_for_massive_unit(mode: str) -> None:
     default_weapon = _weapon(101, ap=1)
     heavy_weapon = _weapon(102, ap=3)
     active_ability = SimpleNamespace(id=201, name="Scout", type="active", cost_hint=3, config_json=None)
@@ -285,40 +204,16 @@ def test_calculate_roster_unit_quote_matches_legacy_section_totals_regression(mo
     }
 
     quote = costs.calculate_roster_unit_quote(unit, loadout=loadout, count=3)
-    normalized_loadout = quote["loadout"]
-    base_traits = costs._strip_role_traits(costs.compute_passive_state(unit, normalized_loadout).traits)
-    selected_traits = costs._with_role_trait(base_traits, quote["selected_role"])
-
-    expected_weapon = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        3,
-        section="weapons",
-    )
-    expected_active = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        3,
-        section="active",
-        ability=True,
-    )
-    expected_aura = _legacy_section_total(
-        unit,
-        normalized_loadout,
-        base_traits,
-        selected_traits,
-        3,
-        section="aura",
-        ability=True,
-    )
-
-    assert quote["components"]["weapon"] == expected_weapon
-    assert quote["components"]["active"] == expected_active
-    assert quote["components"]["aura"] == expected_aura
+    # In total mode the two heavy weapons go to separate models. In per_model
+    # every model carries both heavy weapons and the default weapon.
+    if mode == "total":
+        weapon = 2 * (3.36 + 2 * 5.04 + 5.04 * 0.0375)
+    else:
+        weapon = 2 * (3.36 + 2 * 5.04) * 3.0375
+    assert quote["components"]["weapon"] == pytest.approx(weapon, abs=0.01)
+    # Masywny counts the two active copies and the aura once across the unit.
+    assert quote["components"]["active"] == pytest.approx(6 + 3 * 0.0375, abs=0.01)
+    assert quote["components"]["aura"] == pytest.approx(2 * 1.0375, abs=0.01)
 
 
 def test_calculate_roster_unit_quote_distinguishes_aura_links_sharing_one_ability_id() -> None:

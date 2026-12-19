@@ -100,13 +100,13 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         slug="szybki",
         name="Szybki",
         type="passive",
-        description="Porusza się o +2”.",
+        description="Porusza się o 4” więcej w pierwszej akcji aktywacji.",
     ),
     AbilityDefinition(
         slug="wolny",
         name="Wolny",
         type="passive",
-        description="Porusza się o -2”.",
+        description="Porusza się o 2” mniej w pierwszej akcji aktywacji.",
     ),
     AbilityDefinition(
         slug="harcownik",
@@ -126,7 +126,7 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         slug="nieruchomy",
         name="Nieruchomy",
         type="passive",
-        description="Po rozstawieniu nie może się przemieszczać i nie może zostać przyszpilony. Podczas szarży może atakować odziały w zasięgu 3”.",
+        description="Po rozstawieniu nie może się przemieszczać i nie może zostać Przyszpilony.",
     ),
     AbilityDefinition(
         slug="zwinny",
@@ -152,7 +152,7 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         type="passive",
         description=(
             "Nie możesz aktywować oddziału bez tej zdolności, jeżeli masz nieaktywowany oddział z nią. "
-            "Jako pierwszą akcję musi wykonać ruch i przemieścić się 30–36” w jednej linii. "
+            "Może ruszać się o maksymalnie 36”. Jako pierwszą akcję musi wykonać ruch i przemieścić co najmniej 24”. "
             "Nie może kontrolować punktów, szarżować, ani być celem szarży i broni Niebezpośredniej. "
             "Nie blokuje ruchu, ani widzenia innych jednostek. "
             "Ma osłonę, a jednostki strzelające do niego mają -12” zasięgu. Wysoki, Skok, Zwinny. "
@@ -273,8 +273,8 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         type="passive",
         description=(
             "Jeżeli twój oddział ma poniżej połowy początkowej wytrzymałości i nie ma innego "
-            "przyjaznego oddziału z tą zdolnością w zasięgu 12”, twoje ataki mają -1AP, a "
-            "ataki w ciebie +1AP."
+            "przyjaznego oddziału z tą zdolnością w zasięgu 12”, twoje ataki mają Siłę mniejszą o 1, a "
+            "ataki przeciw tobie mają Siłę większą o 1."
         ),
         blocked=True,
     ),
@@ -376,6 +376,24 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         ),
     ),
     AbilityDefinition(
+        slug="strzela",
+        name="Strzela",
+        type="passive",
+        description="Atakuje na dystans z Jakością X.",
+        value_label="X",
+        value_type="number",
+        value_choices=("2", "3", "4", "5", "6"),
+    ),
+    AbilityDefinition(
+        slug="walczy",
+        name="Walczy",
+        type="passive",
+        description="Atakuje wręcz z Jakością X.",
+        value_label="X",
+        value_type="number",
+        value_choices=("2", "3", "4", "5", "6"),
+    ),
+    AbilityDefinition(
         slug="dobrze_strzela",
         name="Dobrze strzela",
         type="passive",
@@ -398,8 +416,8 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         name="Odrodzenie",
         type="passive",
         description=(
-            "Na koniec swojej aktywacji odzyskujesz połowę, zaokrąglając w górę, utraconych punktów wytrzymałości oddziału."
-            "Możesz je wykorzystać, aby przywrócić do gry pokonane model z tego oddziału, jeżeli możesz jej poprawnie rozstawić."
+            "Na koniec aktywacji rzuć tyloma kośćmi, ile ran może odzyskać oddział. "
+            "Za każdy wynik 4+ odzyskuje jedną ranę."
         ),
     ),
     AbilityDefinition(
@@ -508,7 +526,7 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         name="Usprawnienie",
         type="active",
         description=(
-            "Przerwij, aby oddział w zasięgu 12” do końca aktywacji zwiększył AP wszystkich swoich broni o 1."
+            "Przerwij, aby oddział w zasięgu 12” do końca aktywacji zwiększył Siłę wszystkich swoich broni o 1."
         ),
         blocked=True,
     ),
@@ -631,7 +649,7 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         slug="impet",
         name="Impet",
         type="weapon",
-        description="+1 do AP podczas szarży.",
+        description="+1 do Siły podczas szarży.",
     ),
     AbilityDefinition(
         slug="namierzanie",

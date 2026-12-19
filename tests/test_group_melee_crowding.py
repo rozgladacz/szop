@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -119,12 +120,6 @@ def test_group_pools_hero_into_base_units_melee_crowding():
         great_blade_cost = costs.weapon_cost_components(w.great_blade, 4, [])["melee"]
         assert great_blade_cost > blade_cost  # sanity: fixture assumption holds
 
-        # Realistic sanitized loadouts (explicit weapons dict, matching what
-        # _roster_unit_loadout produces for a fresh RosterUnit with no
-        # extra_weapons_json override) -- a bare {} loadout would NOT match
-        # real usage: role_totals.py has no default-weapon fallback (see
-        # HANDOFF_rozmiar-podstawki.md notes), so an empty weapons dict makes
-        # its melee contribution silently zero regardless of crowding.
         base_loadout = rosters._roster_unit_loadout(base_ru)
         hero_loadout = rosters._roster_unit_loadout(hero_ru)
 
@@ -137,20 +132,12 @@ def test_group_pools_hero_into_base_units_melee_crowding():
         base_total_pooled = totals_by_id[base_ru.id][base_role]
         hero_total_pooled = totals_by_id[hero_ru.id][hero_role]
 
-        # --- Standalone reference (no pooling) for the SAME units/counts ---
-        base_quote_standalone = costs.calculate_roster_unit_quote(base_unit, base_loadout, 5)
-        hero_quote_standalone = costs.calculate_roster_unit_quote(hero_unit, hero_loadout, 1)
-
-        # Pooling must produce a STRICTLY LOWER total for the base unit than
-        # its own standalone (duza-only) computation -- the hero's pricier
-        # weapon bumps one base-unit model out of the full-price tier.
-        assert base_total_pooled < base_quote_standalone["selected_total"]
-
-        # The hero's own weapon is the most expensive in the pool -> it stays
-        # rank 1 (full price) whether pooled or standalone. Exact equality
-        # here proves the discount tier assignment came from a real ranking
-        # (not e.g. every member silently getting the worst tier).
-        assert round(hero_total_pooled, 2) == round(hero_quote_standalone["selected_total"], 2)
+        # Five bases at effective T=3.75 plus the attached hero at T=1.25.
+        # The base category maximum is on a trooper; the melee maximum is
+        # on the hero. The troopers get ranks 2 through 6 after pooling.
+        assert base_role == hero_role == "wojownik"
+        assert base_total_pooled == pytest.approx(18.75 * 5.2 + 2 * blade_cost * 2.2, abs=0.01)
+        assert hero_total_pooled == pytest.approx(6.25 + 2 * great_blade_cost * 1.2, abs=0.01)
     finally:
         session.close()
 
@@ -189,13 +176,12 @@ def test_group_pooling_uses_base_unit_base_size_not_hero_own_size():
         base_total_pooled = totals_by_id[base_ru.id][base_role]
         hero_total_pooled = totals_by_id[hero_ru.id][hero_role]
 
-        base_quote_standalone = costs.calculate_roster_unit_quote(base_unit, base_loadout, 5)
-        hero_quote_standalone = costs.calculate_roster_unit_quote(hero_unit, hero_loadout, 1)
-
-        # A 6-model pool under mala's limit1=8 gets NO discount at all --
-        # pooled totals must equal standalone totals exactly (not just <=).
-        assert round(base_total_pooled, 2) == round(base_quote_standalone["selected_total"], 2)
-        assert round(hero_total_pooled, 2) == round(hero_quote_standalone["selected_total"], 2)
+        # All six get full melee prices with the anchor's small bases. One
+        # model gets the group premium in a tie, assigned to the anchor.
+        blade = costs.weapon_cost_components(w.blade, 4, [])["melee"]
+        assert base_role == hero_role == "wojownik"
+        assert base_total_pooled == pytest.approx((6.25 + 2 * blade) * 5.075, abs=0.01)
+        assert hero_total_pooled == pytest.approx(6.25 + 2 * blade, abs=0.01)
     finally:
         session.close()
 

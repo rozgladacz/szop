@@ -49,7 +49,7 @@
         <td>{{ entry.unit_name }}</td>
         <td>{{ entry.custom_name or '—' }}</td>
         <td>{{ entry.count }}</td>
-        <td>{{ entry.quality }}</td>
+        <td>{{ entry.quality }}{% if entry.shooting_quality is defined and (entry.shooting_quality != entry.quality or entry.fighting_quality != entry.quality) %}<br><small>{{ t("Strzelanie") }} {{ entry.shooting_quality }} · {{ t("Walka wręcz") }} {{ entry.fighting_quality }}</small>{% endif %}</td>
         <td>{{ entry.defense }}</td>
         <td>{{ entry.toughness }}</td>
         <td class="small">
@@ -73,7 +73,7 @@
             {% for weapon in entry.weapon_details %}
               <div class="weapon-block">
                 <strong>{{ weapon.name }}</strong> × {{ weapon.count }}<br />
-                <span class="weapon-meta">Z: {{ weapon.range or '-' }} | Ataki: {{ weapon.attacks or '-' }} | AP: {{ weapon.ap if weapon.ap is not none else '-' }} | Cechy: {{ (weapon.traits or '-') | ability }}</span>
+                <span class="weapon-meta">Z: {{ weapon.range or '-' }} | Ataki: {{ weapon.attacks or '-' }} | S: {{ weapon.ap if weapon.ap is not none else '-' }} | Cechy: {{ (weapon.traits or '-') | ability }}</span>
               </div>
             {% endfor %}
           {% else %}

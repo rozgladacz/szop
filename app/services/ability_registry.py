@@ -380,7 +380,9 @@ def unit_ability_payload(unit: models.Unit, ability_type: str) -> list[dict]:
         if ability and ability.cost_hint is not None:
             item_cost = float(ability.cost_hint)
         else:
-            item_cost = _costs.ability_cost_from_name(ability.name or "", value)
+            item_cost = _costs.ability_cost_from_name(
+                ability.name or "", value, toughness=getattr(unit, "toughness", None)
+            )
         items.append(
             {
                 "ability_id": ability.id,

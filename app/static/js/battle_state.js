@@ -608,7 +608,7 @@
         const trDisp = w.traits || "-";
         labelText.dataset.bsToggle = "tooltip";
         labelText.dataset.bsPlacement = "top";
-        labelText.dataset.bsTitle = trUI("Ataki:") + " " + (w.attacks ?? "-") + " | " + trUI("Zasięg:") + " " + rangeDisp + " | AP: " + (w.ap ?? "-") + " | " + trUI("Cechy:") + " " + trDisp;
+        labelText.dataset.bsTitle = trUI("Ataki:") + " " + (w.attacks ?? "-") + " | " + trUI("Zasięg:") + " " + rangeDisp + " | S: " + (w.ap ?? "-") + " | " + trUI("Cechy:") + " " + trDisp;
 
         // Licznik trzymamy razem (nowrap) — nie rozbija się, gdy etykieta wieloliniowa.
         labelWrap.appendChild(counterGroup(dec, valueSpan, initialSpan, inc));
@@ -620,7 +620,7 @@
         const attacks = w.attacks == null ? "-" : w.attacks;
         const ap = w.ap == null ? "-" : w.ap;
         stats.appendChild(document.createTextNode(
-          trUI("Ataki:") + " " + attacks + " | " + trUI("Zasięg:") + " " + (range || trUI("wręcz")) + " | AP: " + ap + " | " + trUI("Cechy:") + " "
+          trUI("Ataki:") + " " + attacks + " | " + trUI("Zasięg:") + " " + (range || trUI("wręcz")) + " | S: " + ap + " | " + trUI("Cechy:") + " "
         ));
         const traits = traitsList(w);
         if (traits.length === 0) {
@@ -671,7 +671,7 @@
       total.textContent = formatAttacks(g.totalAttacks) + trUI(" ataków");
       const meta = document.createElement("span");
       meta.className = "small";
-      meta.appendChild(document.createTextNode("AP" + g.ap + " | "));
+      meta.appendChild(document.createTextNode("S" + g.ap + " | "));
       if (g.traits.length === 0) {
         meta.appendChild(document.createTextNode("bez cech"));
       } else {

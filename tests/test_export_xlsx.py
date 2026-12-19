@@ -76,36 +76,26 @@ class DummyRoster:
         self.army = None
 
 
-def test_export_xlsx_refreshes_cached_costs_before_building_entries_and_total(monkeypatch) -> None:
+def test_export_xlsx_uses_group_prices_for_entries_and_total(monkeypatch) -> None:
     roster_unit = DummyRosterUnit(id=1, count=4, cached_cost=10.0)
     roster = DummyRoster([roster_unit])
 
-    def fake_recalculate(roster, loadout_overrides=None):
-        total = 0.0
-        unit_costs: dict[int, float] = {}
-        for ru in getattr(roster, "roster_units", []) or []:
-            cost_value = ru.count * 11.6
-            if hasattr(ru, "cached_cost"):
-                ru.cached_cost = cost_value
-            total += cost_value
-            unit_costs[ru.id] = cost_value
-        return total, unit_costs
+    refreshed_cost = 4 * 11.6
 
     monkeypatch.setattr(export_xlsx, "_load_roster_for_export", lambda db, roster_id: roster)
     monkeypatch.setattr(export_xlsx, "_ensure_roster_view_access", lambda roster, user: None)
-    monkeypatch.setattr(export_xlsx.costs, "recalculate_roster_costs", fake_recalculate)
     monkeypatch.setattr(export_xlsx, "_roster_unit_loadout", lambda ru: {"mode": "per_model"})
     monkeypatch.setattr(
         export_xlsx,
         "_classification_map",
-        lambda roster_units, loadouts: ({ru.id: None for ru in roster_units}, {ru.id: {"wojownik": ru.cached_cost, "strzelec": ru.cached_cost} for ru in roster_units}),
+        lambda roster_units, loadouts: ({1: {"slug": "strzelec"}}, {1: {"wojownik": 40.0, "strzelec": refreshed_cost}}),
     )
     monkeypatch.setattr(
         export_xlsx,
         "_roster_unit_export_data",
         lambda ru, unit_cache=None, loadout_override=None, classification=None, totals=None: {
-            "rounded_total_cost": export_xlsx.utils.round_points(ru.cached_cost),
-            "total_cost": ru.cached_cost,
+            "rounded_total_cost": export_xlsx.utils.round_points(totals[classification["slug"]]),
+            "total_cost": totals[classification["slug"]],
             "weapon_details": [],
             "custom_name": None,
             "unit_name": "U",
@@ -134,7 +124,7 @@ def test_export_xlsx_refreshes_cached_costs_before_building_entries_and_total(mo
 
     response = export_xlsx.export_xlsx(1, db=None, current_user="user")
 
-    refreshed_cost = 4 * 11.6
-    assert roster_unit.cached_cost == refreshed_cost
+    assert roster_unit.cached_cost == 10.0
+    assert captured['roster_total'] == refreshed_cost
     assert captured["entries"][0]["rounded_total_cost"] == export_xlsx.utils.round_points(refreshed_cost)
     assert response.headers["content-disposition"].endswith(f"_{export_xlsx.utils.round_points(refreshed_cost)}.xlsx")

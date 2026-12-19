@@ -199,6 +199,7 @@ def test_display_payload_does_not_change_saving_fields():
     assert {key: english[key] for key in entry} == entry
     assert 'display_label' not in entry
     assert ability_label('Mag [Mag(2)]', 'en') == 'Mag [Caster(2)]'
+    assert ability_label('FURİA, Furia', 'en') == 'FURİA, Fury'
 
 
 def test_localised_export_keeps_names_and_input_unchanged():
@@ -302,14 +303,15 @@ def test_weapon_spell_preserves_custom_name_and_translates_system_traits():
 
 
 @pytest.mark.parametrize('name', ['Mag | Szybki', 'Mag', ''])
-def test_weapon_spell_keeps_notes_and_name_verbatim(name):
+@pytest.mark.parametrize(('symbol', 'stat'), [('AP', 'AP'), ('S', 'Siła')])
+def test_weapon_spell_keeps_notes_and_name_verbatim(name, symbol, stat):
     from app.services.ability_presentation import spell_texts
     notes = 'Szybki, Mag | Cechy: moje notatki'
     prefix = name + ' | ' if name else ''
-    description = prefix + 'Zasięg: Wręcz | Ataki: 3 | AP: 0 | Cechy: precyzyjny | ' + notes
-    label, translated = spell_texts('3 trafienia Wręcz AP0 precyzyjny', description, 'weapon', None, 'en')
-    assert label == '3 weapon hits Melee AP0 Precise'
-    assert translated == prefix + 'Range: Melee | Attacks: 3 | AP: 0 | Traits: Precise | ' + notes
+    description = prefix + f'Zasięg: Wręcz | Ataki: 3 | {stat}: 0 | Cechy: precyzyjny | ' + notes
+    label, translated = spell_texts(f'3 trafienia Wręcz {symbol}0 precyzyjny', description, 'weapon', None, 'en')
+    assert label == '3 weapon hits Melee S0 Precise'
+    assert translated == prefix + 'Range: Melee | Attacks: 3 | Strength: 0 | Traits: Precise | ' + notes
 
 
 def test_catalog_version_covers_the_generated_rules(monkeypatch):

@@ -107,6 +107,9 @@
             <div class="stat-box">
               <div class="stat-label">Jakość</div>
               <div class="stat-value">{{ item.quality }}</div>
+              {% if item.shooting_quality is defined and (item.shooting_quality != item.quality or item.fighting_quality != item.quality) %}
+              <div class="small">{{ t("Strzelanie") }} {{ item.shooting_quality }} · {{ t("Walka wręcz") }} {{ item.fighting_quality }}</div>
+              {% endif %}
             </div>
             <div class="stat-box">
               <div class="stat-label">Obrona</div>
@@ -140,7 +143,7 @@
               <div class="weapon-line">
                 <span class="weapon-label">{{ weapon.name }}</span>
                 <span class="weapon-details">
-                  × {{ weapon.count }} | Ataki: {{ weapon.attacks or '-' }} | Zasięg: {{ weapon.range or '-' }} | AP:
+                  × {{ weapon.count }} | Ataki: {{ weapon.attacks or '-' }} | Zasięg: {{ weapon.range or '-' }} | S:
                   {{ weapon.ap if weapon.ap is not none else '-' }} | Cechy: {{ (weapon.traits or '-') | ability }}
                 </span>
               </div>

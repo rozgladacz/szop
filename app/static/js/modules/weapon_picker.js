@@ -886,7 +886,7 @@ function initWeaponPicker(root) {
         ? `${formatPoints(weaponStats.cost)} ${trUI('pkt')}` : null;
       const statsLine = document.createElement('div');
       statsLine.className = 'text-muted small mt-1';
-      let statsText = `${trUI('Ataki:')} ${attacksDisplay} • AP: ${apDisplay} • ${trUI('Cechy:')} ${globalScope.SZOPI18n ? globalScope.SZOPI18n.abilityLabel(abilitiesDisplay) : abilitiesDisplay}`;
+      let statsText = `${trUI('Ataki:')} ${attacksDisplay} • S: ${apDisplay} • ${trUI('Cechy:')} ${globalScope.SZOPI18n ? globalScope.SZOPI18n.abilityLabel(abilitiesDisplay) : abilitiesDisplay}`;
       if (costDisplay) {
         statsText += ` • ${trUI('Koszt')}: ${costDisplay}`;
       }

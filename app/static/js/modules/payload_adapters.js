@@ -159,6 +159,8 @@
       loadout: source.loadout && typeof source.loadout === 'object' ? source.loadout : null,
       itemCosts: adaptItemCosts(source.item_costs, `${moduleName}.item_costs`),
       selectedRole: typeof source.selected_role === 'string' ? source.selected_role : null,
+      weaponBalance: source.weapon_balance || null,
+      attackQualities: source.attack_qualities || null,
     };
   }
 

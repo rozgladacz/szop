@@ -811,6 +811,9 @@ def init_db() -> None:
             unit2.weapon_links = [models.UnitWeapon(weapon=sword, position=0)]
             session.add_all([unit1, unit2])
 
+        from .services.costs.migration import refresh_v2_prices
+
+        refresh_v2_prices(session)
         session.commit()
 
     if first_start:

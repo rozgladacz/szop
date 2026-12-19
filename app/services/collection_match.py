@@ -440,14 +440,16 @@ def compose_loadout(
     selection: Iterable[dict[str, Any]],
     base_loadout: dict[str, Any] | None,
     owned_by_id: dict[int, models.CollectionModel],
+    *,
+    include_model_loadouts: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Agreguje wybór modeli w loadout oddziału (modele → suma).
 
     - ``selection``: lista wpisów ``{id, qty}`` (posiadany model) lub
       ``{id: None, weapons: {...}, qty}`` (proxy z jawną bronią).
     - Broń: posiadane = efektywna broń × qty; proxy = ``weapons`` ∩ pula oddziału × qty.
-    - Zdolności: aktywne/aury z posiadanych modeli (bare id) × qty; pasywne pominięte
-      (ogólnooddziałowe — zostają z ``base_loadout``). Proxy bez zdolności (v1).
+    - Zdolności: aktywne/aury z posiadanych modeli i proxy (bare id) × qty;
+      ogólnooddziałowe pasywne zostają z ``base_loadout``.
     - ``mode='total'``; ``passive`` zachowane z ``base_loadout``.
     Zwraca ``(loadout_dict, count)`` gdzie ``count = Σ qty``.
 
@@ -463,18 +465,20 @@ def compose_loadout(
     weapons: dict[str, int] = {}
     active: dict[str, int] = {}
     aura: dict[str, int] = {}
+    model_loadouts: list[dict[str, Any]] = []
     count = 0
 
-    def _add_abilities(base_ids: Iterable[Any], qty: int) -> None:
+    def _model_abilities(base_ids: Iterable[Any]) -> dict[str, dict[str, int]]:
+        result: dict[str, dict[str, int]] = {"active": {}, "aura": {}}
         for raw in base_ids:
             bid = _coerce_int(raw)
             if bid is None:
                 continue
             section = ability_types.get(bid)
-            if section == "active":
-                active[str(bid)] = active.get(str(bid), 0) + qty
-            elif section == "aura":
-                aura[str(bid)] = aura.get(str(bid), 0) + qty
+            if section in result:
+                costs = result[section]
+                costs[str(bid)] = costs.get(str(bid), 0) + 1
+        return result
 
     for entry in selection or []:
         if not isinstance(entry, dict):
@@ -489,20 +493,28 @@ def compose_loadout(
         count += qty
         require_model_count(count)
         if cm is not None:
-            for wid, c in collection_model_effective_weapons(cm, entry.get("mounted")).items():
-                weapons[str(wid)] = weapons.get(str(wid), 0) + qty * c
-            _add_abilities(_model_ability_base_ids(cm), qty)
+            equipment = collection_model_effective_weapons(cm, entry.get("mounted"))
+            ability_ids = _model_ability_base_ids(cm)
         else:
-            for wid, c in _weapon_multiset(entry.get("weapons")).items():
-                if wid in valid_weapon_ids:
-                    weapons[str(wid)] = weapons.get(str(wid), 0) + qty * c
-            _add_abilities(entry.get("abilities") or [], qty)
+            equipment = _weapon_multiset(entry.get("weapons"))
+            ability_ids = entry.get("abilities") or []
+        model = _model_abilities(ability_ids)
+        model["weapons"] = {
+            str(wid): c for wid, c in equipment.items() if cm is not None or wid in valid_weapon_ids
+        }
+        for section, total in (("weapons", weapons), ("active", active), ("aura", aura)):
+            for key, amount in model[section].items():
+                total[key] = total.get(key, 0) + qty * amount
+        if include_model_loadouts:
+            model_loadouts.extend([model] * qty)
     require_equipment_count(loadout_instance_count(weapons.values(), active.values(), aura.values(), multiplier=1))
     loadout = dict(base_loadout) if isinstance(base_loadout, dict) else {}
     loadout["weapons"] = weapons
     loadout["active"] = active
     loadout["aura"] = aura
     loadout["mode"] = "total"
+    if include_model_loadouts:
+        loadout["_model_loadouts"] = model_loadouts
     return loadout, count
 
 
@@ -514,8 +526,12 @@ def model_unit_cost(unit: models.Unit, cm: models.CollectionModel) -> float:
     `selected_total` = koszt pojedynczego modelu (z rabatem roli jak w oddziale).
     Zdolności pasywne — jak przy kompozycji — są oddziałowe, więc pomijane.
     """
-    loadout, _ = compose_loadout(unit, [{"id": cm.id, "qty": 1}], {}, {cm.id: cm})
-    quote = calculate_roster_unit_quote(unit, loadout, 1, include_item_costs=False)
+    loadout, _ = compose_loadout(
+        unit, [{"id": cm.id, "qty": 1}], {}, {cm.id: cm}, include_model_loadouts=True,
+    )
+    quote = calculate_roster_unit_quote(
+        unit, loadout, 1, include_item_costs=False, model_loadouts=loadout["_model_loadouts"],
+    )
     return round(float(quote.get("selected_total") or 0.0), 2)
 
 
