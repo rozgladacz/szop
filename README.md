@@ -96,19 +96,19 @@ Kluczowe zmienne:
 
 **Automatyczny backup:** kontener `szop-backup` (docker-compose) robi codzienną kopię o 03:00 do `data/backups/`. Retencja 14 dni (konfigurowalnie przez `BACKUP_RETENTION_DAYS`).
 
-**Przez panel admina** (`/admin`):
+**W instalacji prywatnej przez panel admina** (`/admin`):
 - **Pobierz bazę danych** — tworzy spójną kopię przez `VACUUM INTO` i pobiera jako plik `.db`
 - **Wczytaj bazę danych** — upload pliku `.db`, atomowa podmiana z walidacją struktury
 
-Szczegóły i procedura przywracania: [DEPLOY.md — Kopia zapasowa](DEPLOY.md#kopia-zapasowa-bazy-danych)
+Szczegóły i procedura przywracania: [DEPLOY.md — Kopia zapasowa](DEPLOY.md#automatyczny-backup)
 
 ---
 
 ## Aktualizacja aplikacji (produkcja)
 
-Przez panel admina: `/admin` → **„Aktualizuj"** — pobiera nowy obraz z GHCR i restartuje kontener.
+Na serwerze publicznym administrator otwiera **Aktualizacja** (`/admin/release`) i zatwierdza najnowsze stabilne wydanie GitHub. Po weryfikacji obrazu usługa hosta robi spójną kopię bazy, aktualizuje oba kontenery SZOP i sprawdza wynik. W czasie instalacji występuje przerwa.
 
-Lub ręcznie: `cd /srv/szop && docker compose pull && docker compose up -d`
+[Pierwsze wdrożenie i konfiguracja usługi](DEPLOY.md#aktualizacja) wymagają dostępu do hosta. Na instalacji bez tej usługi panel pokazuje informację o braku konfiguracji.
 
 Procedura wydawania nowych wersji (dla maintainera): [RELEASE.md](RELEASE.md)
 

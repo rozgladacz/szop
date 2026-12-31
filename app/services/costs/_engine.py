@@ -7,17 +7,10 @@ from __future__ import annotations
 
 import json
 import math
-import re
-import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Iterable, Mapping, Sequence
-
-from ... import models
-from ...data import abilities as ability_catalog
-from ..utils import ARMY_RULE_OFF_PREFIX, passive_flags_to_payload
+from typing import Any
 
 
 MORALE_ABILITY_MULTIPLIERS = {
@@ -71,7 +64,8 @@ BRUTALNY_AP_COST = {-1: 0.0, 0: 0.01, 1: 0.02, 2: 0.1, 3: 0.2, 4: 0.3, 5: 0.4}
 TRANSPORT_MULTIPLIERS = [
     ({"samolot"}, 4.0),
     ({"skok"}, 1.5),
-    ({"szybki", "zwinny"}, 1.25),
+    ({"szybki"}, 1.5),
+    ({"zwinny"}, 1.25),
 ]
 
 BASE_COST_FACTOR = 5.0
@@ -85,7 +79,7 @@ _RULESET_FALLBACK_PATH = (
 )
 
 ORDER_LIKE_ACTIVE_SLUGS = {"rozkaz", "klatwa", "oznaczenie"}
-COST_ENGINE_VERSION = "quote-v3"
+COST_ENGINE_VERSION = "quote-v4"
 
 # Rozmiar podstawki -> (limit1, limit2) modeli skutecznie walczacych w zwarciu.
 # Modele powyzej limit1 licza koszt broni wrecz *0.5, powyzej limit2 *0.1.

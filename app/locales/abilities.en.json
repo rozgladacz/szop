@@ -21,11 +21,11 @@
   },
   "szybki": {
     "name": "Fast",
-    "description": "Moves 4” farther in its first action."
+    "description": "Moves 4” farther on its first Charge or Manoeuvre of each activation."
   },
   "wolny": {
     "name": "Slow",
-    "description": "Moves 2” less in its first action."
+    "description": "Moves 2” less on its first Charge or Manoeuvre of each activation."
   },
   "harcownik": {
     "name": "Skirmisher",
@@ -137,7 +137,7 @@
   },
   "transport": {
     "name": "Transport",
-    "description": "Friendly units with a combined Toughness of up to X may be transported by this unit. If the unit contains several models with Transport(X), add their capacities together. As an action, a transported unit may deploy: all its models must be placed within 2” of any models of the transporting unit. It is then no longer transported. A unit with all its models within 2” of the transporting unit may, as an action, be removed from the battlefield and become transported if there is sufficient capacity. If some models of the transporting unit are destroyed, transported units may temporarily exceed its capacity. If its last model is destroyed, excess wounds pass to the transported unit with the most models; all transported units must then immediately deploy as above and become Exhausted. If the transporting unit makes a double move or the initial Aircraft move, all transported units become Pinned. Transported units deploy with their transport in one activation and must have the same abilities affecting Deployment."
+    "description": "This unit may transport friendly units with a combined Toughness of up to X. If the unit contains several models with Transport(X), add their capacities together. As its action, a transported unit may deploy: place each of its models within 2″ of any model with Transport in the transporting unit. It then ceases to be transported. A unit with all its models within 2″ of a model with Transport may, as its action, be removed from the battlefield and become transported, provided there is sufficient available capacity. If some models in the transporting unit are destroyed, the transported units may temporarily exceed its capacity. If the last model with Transport in the unit is destroyed, all transported units must deploy as described above before that model is removed. They become Exhausted. If the entire transporting unit is destroyed, allocate excess wounds one at a time to the newly deployed units. If the transporting unit makes a double move or the initial move required by Aircraft, all transported units become Pinned. Transported units deploy together with their transport, in a single activation, and must have the same abilities affecting Deployment."
   },
   "platforma_strzelecka": {
     "name": "Firing Platform",

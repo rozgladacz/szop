@@ -284,7 +284,11 @@
         <div class="ability-line"><strong>Aktywne:</strong> {% for lbl in member.active_labels %}{{ ability_span(lbl, toggleable=true, idx=loop.index0, ability_id=(member.active_ability_ids[loop.index0] if member.active_ability_ids else none)) }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
         {% endif %}
         {% if member.aura_labels %}
-        <div class="ability-line"><strong>Aury:</strong> {% for lbl in member.aura_labels %}{{ ability_span(lbl, toggleable=true, idx=loop.index0, ability_id=(member.aura_ability_ids[loop.index0] if member.aura_ability_ids else none)) }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+        <div class="ability-line"><strong>Aury:</strong> {% for lbl in member.aura_labels %}{{ ability_span(lbl, toggleable=true, idx=loop.index0, ability_id=(member.aura_ability_ids[loop.index0] if member.aura_ability_ids else none)) }}{% if not loop.last %}, {% endif %}{% endfor %}
+          {% if member.transport_capacities %}
+          <span class="badge text-bg-light">Σ Transport <span data-transport-capacities='{{ member.transport_capacities | tojson | e }}'></span></span>
+          {% endif %}
+        </div>
         {% endif %}
       </div>
       {% endif %}
@@ -384,5 +388,5 @@
 </div>
 
 <script>window._abilityDescriptions = {{ ability_descriptions | tojson }};</script>
-<script src="{{ url_for('static', path='js/battle_state.js') }}?v=2f1"></script>
+<script src="{{ url_for('static', path='js/battle_state.js') }}?v={{ app_version | urlencode }}"></script>
 {% endblock %}

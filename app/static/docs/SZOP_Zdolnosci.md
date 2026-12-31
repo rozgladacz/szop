@@ -641,13 +641,13 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 - oznaczenie_tak: false
 - zakres: pozytywna (wariant „szybki") | negatywna (wariant „wolny")
 - parametr: wariant `szybki` (+4″) lub `wolny` (−2″)
-- opis: "Modyfikuje zasięg ruchu w pierwszej akcji aktywacji."
+- opis: "Modyfikuje pierwszy Manewr lub Szarżę aktywacji, również po Ostrzale."
 - efekty:
-    - kiedy: ruch w pierwszej akcji aktywacji (pkt 15)
+    - kiedy: pierwszy Manewr lub Szarża aktywacji (pkt 15.d)
       warunek: —
       co: maksymalny dystans ruchu modyfikowany o +4″ (Szybki) lub −2″ (Wolny)
 - koszt:
-    bazowy: 1 / pkt wytrzymałości (Szybki), −1,25 / pkt wytrzymałości (Wolny)
+    bazowy: 1,5 / pkt wytrzymałości (Szybki), −1,25 / pkt wytrzymałości (Wolny)
     uwaga: Wolny ma ujemny koszt na modelu (jest debuffem — nosiciel zyskuje punkty za posiadanie). Wartość dodatnia 1,25 / pkt wytrzymałości jest używana WYŁĄCZNIE jako podstawa bazowy(X) przy wycenie form Aury / Klątwy z X=Wolny (przekazywanie Wolnego przeciwnikowi jest niekorzystne dla niego, więc pozytywne dla nosiciela zdolności Aura/Klątwa).
 
 ### 34. Tarcza
@@ -669,38 +669,24 @@ Plik zbiorczy wszystkich zdolności opisanych w SZOP. Numeracja globalna i stał
 
 ### 35. Transport(X)
 
-- typ: pasywna
+- typ: aura
 - aura_tak: false
 - rozkaz_tak: false
 - klatwa_tak: false
 - oznaczenie_tak: false
 - zakres: model
 - parametr: X — maksymalna sumaryczna wytrzymałość transportowanych oddziałów
-- opis: "Przyjazne oddziały o łącznej wytrzymałości do X mogą zostać transportowane przez ten oddział. Jeżeli oddział składa się z kilku modeli z Transport(X), ich pojemność sumuje się. Transportowany oddział jako swoją akcję może zostać rozstawiony: wszystkie jego modele muszą zostać ustawione w odległości do 2" od dowolnych modeli transportującego oddziału. Następnie przestaje być transportowany. Oddział, którego wszystkie modele znajdują się do 2" od transportującego oddziału, może jako swoją akcję zostać zdjęty z planszy i stać się transportowany, jeżeli dostępna pojemność na to pozwala. Jeżeli część modeli transportującego oddziału zostanie pokonana, transportowane oddziały mogą tymczasowo przekraczać jego pojemność. Jeżeli ostatni model transportującego oddziału zostanie pokonany, nadmiarowe rany przechodzą na najliczniejszy transportowany oddział, a następnie wszystkie transportowane oddziały muszą zostać natychmiast rozstawione jak wyżej i stają się Wyczerpane. Jeżeli transportujący oddział wykona podwójny ruch lub początkowy ruch zdolności Samolot, wszystkie transportowane oddziały zostają Przyszpilone. Transportowane oddziały są rozstawiane razem z transporterem, w jednej aktywacji i muszą mieć te same zdolności wpływające na Rozstawienie."
+- opis: "Przyjazne oddziały o łącznej wytrzymałości do X mogą zostać transportowane przez ten oddział. Jeżeli oddział ma kilka modeli z Transport(X), ich pojemność sumuje się. Transportowany oddział jako swoją akcję może zostać rozstawiony: wszystkie jego modele muszą zostać ustawione w odległości do 2″ od dowolnych modeli z Transport w tym oddziale. Następnie przestaje być transportowany. Oddział, którego wszystkie modele znajdują się do 2″ od modelu z Transport, może jako swoją akcję zostać zdjęty z planszy i stać się transportowany, jeżeli dostępna pojemność na to pozwala. Jeżeli część modeli transportującego oddziału zostanie zniszczona, transportowane oddziały mogą tymczasowo przekraczać jego pojemność. Jeżeli ostatni model z Transport z oddziału zostanie zniszczony, wszystkie transportowane oddziały muszą zostać przed jego usunięciem rozstawione jak wyżej i stają się Wyczerpane. Jeżeli cały transportujący oddział został zniszczony nadmiarowe rany przechodzą po jednej na właśnie rozstawione oddziały. Jeżeli transportujący oddział wykona podwójny ruch lub początkowy ruch zdolności Samolot, wszystkie transportowane oddziały zostają Przyszpilone. Transportowane oddziały są rozstawiane razem z transporterem, w jednej aktywacji i muszą mieć te same zdolności wpływające na Rozstawienie."
 - efekty:
-    - kiedy: stale
-      warunek: —
-      co: oddział może mieć w środku oddziały o sumarycznej wytrzymałości ≤ X (sumowane między modelami z Transport(X) w tym samym oddziale)
-    - kiedy: akcja transportowanego oddziału
-      warunek: —
-      co: rozstaw modele do 2″ od dowolnego modelu transportującego; oddział przestaje być transportowany
-    - kiedy: akcja oddziału w 2″ od transportującego
-      warunek: dostępna pojemność wystarczy
-      co: oddział zostaje zdjęty z planszy i transportowany
-    - kiedy: pokonanie modeli transportującego
-      warunek: pojemność zmniejszyła się poniżej zawartości
-      co: transportowane oddziały mogą tymczasowo przekraczać pojemność
-    - kiedy: pokonanie ostatniego modelu transportującego
-      warunek: —
-      co: nadmiarowe rany przechodzą na najliczniejszy transportowany oddział; wszystkie transportowane oddziały zostają natychmiast rozstawione (do 2″ od pozycji transportującego) i otrzymują stan Wyczerpany
-    - kiedy: transportujący wykona dwa Manewry w aktywacji lub początkowy ruch Samolotu
-      warunek: —
-      co: wszystkie transportowane oddziały otrzymują stan Przyszpilony
-    - kiedy: Aktywacja rozstawienia (pkt 13) transportującego
-      warunek: —
-      co: transportowane oddziały rozstawiają się razem z transportującym w tej samej aktywacji; muszą mieć te same zdolności wpływające na rozstawienie (Zasadzka/Zwiadowca/Rezerwa)
+    - kiedy: rozstawienie, wsiadanie lub wysiadanie
+      co: stosuj pkt 23.e Rozjemcy. Mierz 2″ od modeli z Transportem. Sumuj pojemności.
+    - kiedy: zniszczenie ostatniego modelu z Transportem
+      co: przed usunięciem modelu rozstaw pasażerów i nadaj im stan Wyczerpany.
+    - kiedy: zniszczenie całego oddziału przewożącego w tym ataku
+      co: przydzielający każdą nadmiarową ranę wybiera ocalały oddział pasażerów. Rozpatrz ranę przed kolejnym wyborem. Po akcji sprawdź Przegrupowanie osobno dla każdego rannego oddziału.
 - koszt:
-    bazowy: X × (1 + 3 za Samolot + 0,5 za Skok + 0,25 za Szybki/Zwinny)
+    bazowy: X × (1 + 3 za Samolot + 0,5 za Skok + 0,5 za Szybki + 0,25 za Zwinny)
+    uwaga: Samolot obejmuje Skok i Zwinny. Koszt wchodzi do wspólnej kategorii aur i zdolności aktywnych nosiciela.
 
 ### 36. Osamotnienie
 

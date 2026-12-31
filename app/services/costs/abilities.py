@@ -62,12 +62,12 @@ _DERIVED_PASSIVE_RATES = {
 }
 
 
-def _transport_cost(slug: str, capacity: float, ability_set: set[str]) -> float:
+def _transport_cost(capacity: float, ability_set: set[str]) -> float:
+    if "samolot" in ability_set:
+        ability_set = ability_set - {"skok", "zwinny"}
     multiplier = 1.0 + sum(
         value - 1.0 for options, value in TRANSPORT_MULTIPLIERS if ability_set & options
     )
-    if slug in {'otwarty_transport', 'platforma_strzelecka'}:
-        multiplier += 0.25
     return capacity * multiplier
 
 
@@ -85,7 +85,7 @@ def passive_cost(
 
     if slug in {'transport', 'otwarty_transport', 'platforma_strzelecka'}:
         return _transport_cost(
-            slug, extract_number(ability_name),
+            extract_number(ability_name),
             {ability_identifier(trait) for trait in (abilities or [])},
         )
 
@@ -98,7 +98,7 @@ def passive_cost(
     if slug == "odwody":
         return 0
     if slug == "szybki":
-        return 1.0 * tou
+        return 1.5 * tou
     if slug == "wolny":
         return -1.25 * tou
     if slug == "harcownik":
@@ -326,7 +326,7 @@ def ability_cost_components_from_name(
         weapon_delta = total_with - total_without
 
     if slug in {'transport', 'otwarty_transport', 'platforma_strzelecka'}:
-        base_result = _transport_cost(slug, extract_number(value or name), ability_set)
+        base_result = _transport_cost(extract_number(value or name), ability_set)
     elif desc.startswith("aura"):
         if value and value.startswith("mistrzostwo:"):
             parts = value.split("|", 1)

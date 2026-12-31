@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Aktualizacja aplikacji") }} · SZOP{% endblock %}
+{% block content %}
+<div class="col-lg-8 mx-auto">
+  <h1 class="h3">{{ t("Aktualizacja aplikacji") }}</h1>
+  <div class="card mt-3"><div class="card-body">
+    <p>{{ t("Zainstalowana wersja") }} <strong>{{ version }}</strong></p>
+    {% if offer %}
+    <form id="release-form" method="post" action="/admin/release/start">
+      <p>{{ t("Najnowsze stabilne wydanie") }} <strong>{{ offer.version }}</strong></p>
+      <p>{{ t("Serwer wykona kopię bazy. Podczas instalacji wystąpi krótka przerwa.") }}</p>
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="version" value="{{ offer.version }}">
+      <input type="hidden" name="digest" value="{{ offer.digest }}">
+      <button class="btn btn-primary" type="submit" disabled>{{ t("Aktualizuj") }} · {{ offer.version }}</button>
+    </form>
+    {% else %}
+    <button class="btn btn-secondary" disabled>{{ t("Aktualizuj") }}</button>
+    {% if not busy and stage not in ['unavailable','disabled','interrupted'] %}
+    <p class="mt-2">{{ t("Brak nowszego stabilnego wydania.") }}</p>
+    {% endif %}
+    {% endif %}
+    <div id="release-stage" class="mt-3" role="status" aria-live="polite"></div>
+    <a class="btn btn-link px-0" href="/admin/release">{{ t("Sprawdź ponownie") }}</a>
+  </div></div>
+</div>
+<script>
+(() => {
+  const box = document.getElementById('release-stage');
+  const form = document.getElementById('release-form');
+  const labels = {
+    idle: '',
+    disabled: {{ t("Usługa aktualizacji nie została skonfigurowana.") | tojson }},
+    unavailable: {{ t("Nie udało się sprawdzić wydania lub połączyć z usługą aktualizacji.") | tojson }},
+    checking: {{ t("Trwa weryfikacja wydania.") | tojson }},
+    pulling: {{ t("Pobieranie obrazu…") | tojson }},
+    backup: {{ t("Tworzenie kopii bazy…") | tojson }},
+    installing: {{ t("Instalacja i weryfikacja usług…") | tojson }},
+    complete: {{ t("Ostatnia aktualizacja zakończona pomyślnie.") | tojson }},
+    changed: {{ t("Dostępne wydanie się zmieniło. Sprawdź ponownie.") | tojson }},
+    failed: {{ t("Aktualizacja nie powiodła się.") | tojson }},
+    restored: {{ t("Przywrócono poprzednią wersję i bazę.") | tojson }},
+    interrupted: {{ t("Sprawdź stan aktualizacji na serwerze.") | tojson }}
+  };
+  box.textContent = labels[{{ stage | tojson }}];
+  let failures = 0;
+  async function poll() {
+    try {
+      const r = await fetch('/admin/release/status', {cache: 'no-store'});
+      if (!r.ok) throw new Error();
+      const result = await r.json();
+      if (!result.busy && result.stage !== 'unavailable') {
+        window.location.reload();
+        return;
+      }
+      if (result.stage === 'unavailable') throw new Error();
+      failures = 0;
+      box.textContent = labels[result.stage];
+    } catch {
+      box.textContent = labels.installing;
+      if (++failures > 120) { box.textContent = labels.interrupted; return; }
+    }
+    setTimeout(poll, 3000);
+  }
+  if ({{ busy | tojson }}) setTimeout(poll, 2000);
+  if (!form) return;
+  form.querySelector('button').disabled = false;
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!window.confirm({{ t("Potwierdź aktualizację") | tojson }} + ' · ' + form.elements.version.value)) return;
+    form.querySelector('button').disabled = true;
+    box.textContent = labels.checking;
+    try {
+      const res = await fetch('/admin/release/start', {method: 'POST', body: new URLSearchParams(new FormData(form))});
+      if (res.status !== 202) { box.textContent = labels.unavailable; return; }
+    } catch { /* The restart may have interrupted this connection. */ }
+    setTimeout(poll, 2000);
+  });
+})();
+</script>
+{% endblock %}

@@ -525,3 +525,65 @@ def test_local_preview_rejects_requests_from_or_to_a_nonloopback_address(public_
     assert loopback.get("/auth/register").status_code == 200
     assert loopback.get("http://example.test:8002/auth/register").status_code == 403
     assert remote.get("/auth/register").status_code == 403
+
+
+def test_public_release_requires_admin_origin_confirmation_and_newer_version(public_app, monkeypatch):
+    from contextlib import closing
+    from app.services import release_client
+    sessions, _ = public_app
+    seed_user(sessions, "admin", is_admin=True)
+    seed_user(sessions, "player")
+    monkeypatch.setattr(config, "APP_VERSION", "1.4.0")
+    offer = {"version": "1.10.0", "digest": "sha256:" + "b" * 64}
+    started = []
+    def host(action, **payload):
+        if action == "start":
+            started.append(payload)
+            return {"busy": True}
+        return {"stage": "idle", "offer": offer}
+    monkeypatch.setattr(release_client, "request", host)
+    url = "/admin/release"
+    with closing(browser()) as client:
+        assert client.get(url).status_code == 401
+        assert login(client, "player").status_code == 303
+        assert client.get(url).status_code == 403
+        assert client.get(url + "/status").status_code == 403
+        assert post(client, url + "/start", {**offer, "token": "invalid"}).status_code == 403
+    with closing(browser()) as client:
+        assert login(client, "admin").status_code == 303
+        response = client.get(url)
+        assert response.status_code == 200 and '1.10.0' in response.text
+        fields = FormInputs(response.text).values
+        assert post(client, url + "/start", {**fields, "token": "a" * 5000}).status_code == 413
+        assert fields["digest"] == offer["digest"]
+        assert client.post(url + "/start", data=fields).status_code == 403
+        assert post(client, url + "/start", {**fields, "token": "fake"}).status_code == 403
+        assert post(client, url + "/start", {**fields, "version": "1.4.0"}).status_code == 409
+        for path in ("/admin", "/admin/update", "/admin/update/webhook", "/users/backup", "/users/restore"):
+            assert post(client, path).status_code == 404
+        assert not started
+        assert post(client, url + "/start", fields).status_code == 202
+        assert started == [offer]
+        assert post(client, url + "/start", fields).status_code == 403
+        offer["version"] = "1.4.0"
+        assert 'id="release-form"' not in client.get(url).text
+
+
+def test_release_service_unavailable_and_maintenance(public_app, monkeypatch, tmp_path):
+    from contextlib import closing
+    from app import middleware_public
+    from app.services import release_client
+    sessions, _ = public_app
+    seed_user(sessions, "admin", is_admin=True)
+    monkeypatch.setattr(config, "RELEASE_PANEL", True)
+    monkeypatch.setattr(release_client, "DIRECTORY", tmp_path)
+    monkeypatch.setattr(middleware_public, "DIRECTORY", tmp_path)
+    with closing(browser()) as client:
+        assert login(client, "admin").status_code == 303
+        assert client.get("/admin/release/status").json()["stage"] == "unavailable"
+        assert 'id="release-form"' not in client.get("/admin/release").text
+        (tmp_path / "maintenance").touch()
+        assert client.get("/auth/login").status_code in (200, 303)
+        assert client.get("/admin/release/status").status_code == 200
+        assert client.get("/rosters").status_code == 503
+        assert post(client, "/admin/release/start", {}).status_code == 503

@@ -5,15 +5,15 @@ import secrets
 from uuid import uuid4
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from ..templating import Jinja2Templates
 from pydantic import BaseModel
 
 from .. import config, models
 from ..paths import TEMPLATES_DIR
 from ..security import get_current_user, verify_password
-from ..services import update_service
+from ..services import release_client, update_service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 logger = logging.getLogger(__name__)
@@ -29,6 +29,52 @@ class UpdatePayload(BaseModel):
 def _require_admin(user: models.User) -> None:
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Brak uprawnień")
+
+
+def _release_access(user):
+    _require_admin(user)
+    if not config.PUBLIC_ORIGIN or config.LOCAL_PUBLIC_PREVIEW:
+        raise HTTPException(404)
+
+
+@router.get("/release", response_class=HTMLResponse)
+def release_panel(request: Request, current_user: models.User = Depends(current_user_dep)):
+    _release_access(current_user)
+    token = request.session.setdefault("release_token", secrets.token_hex(24))
+    result = release_client.request("status")
+    if not result.get("busy") and result["stage"] not in {"interrupted", "disabled", "unavailable"}:
+        result = release_client.request("check")
+    offer = result.get("offer", {})
+    return templates.TemplateResponse("admin_release.html", {
+        "request": request, "user": current_user, "version": config.APP_VERSION,
+        "token": token, "offer": offer if release_client.newer(offer) else None,
+        "stage": result["stage"], "busy": result.get("busy", False),
+    }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/release/status")
+def release_status(current_user: models.User = Depends(current_user_dep)):
+    _release_access(current_user)
+    result = release_client.request("status")
+    return JSONResponse({"stage": result["stage"], "busy": result.get("busy", False)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.post("/release/start")
+def start_release(request: Request, version: str = Form(...), digest: str = Form(...),
+                  token: str = Form(...), current_user: models.User = Depends(current_user_dep)):
+    _release_access(current_user)
+    expected = request.session.get("release_token")
+    if not expected or not token.isascii() or not secrets.compare_digest(expected, token):
+        raise HTTPException(403, detail="Brak uprawnień")
+    if not release_client.newer({"version": version, "digest": digest}):
+        raise HTTPException(409, detail="Nieprawidłowa wersja.")
+    result = release_client.request("start", version=version, digest=digest)
+    if not result.get("busy"):
+        raise HTTPException(409 if result["stage"] == "busy" else 503, detail="Aktualizacja niedostępna.")
+    request.session.pop("release_token", None)
+    logger.info("Administrator %s requested SZOP %s", current_user.id, version)
+    return JSONResponse({"busy": True}, status_code=202)
 
 
 def _require_webhook_token(request: Request) -> None:

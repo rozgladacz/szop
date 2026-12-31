@@ -218,10 +218,11 @@ def _export_quality(entry: dict[str, Any], language: str) -> str | int:
 
 
 def _export_roster_unit_entries(
-    db: Session, roster: models.Roster
+    db: Session, roster: models.Roster, *, loadouts=None
 ) -> list[dict[str, Any]]:
     unit_cache: dict[int, dict[str, Any]] = {}
-    loadouts: dict[int, dict[str, Any]] = {}
+    if loadouts is None:
+        loadouts = {}
     for roster_unit in roster.roster_units:
         unit_id = getattr(roster_unit, "id", None)
         if unit_id is None:
@@ -296,7 +297,8 @@ def roster_battle_state(
         raise HTTPException(status_code=404)
     _ensure_roster_view_access(roster, current_user)
 
-    roster_items = _export_roster_unit_entries(db, roster)
+    loadouts = {}
+    roster_items = _export_roster_unit_entries(db, roster, loadouts=loadouts)
     total_cost = round(sum(item["total_cost"] for item in roster_items), 2)
     for entry in roster_items:
         for weapon in entry.get("weapon_details", []) or []:
@@ -310,6 +312,7 @@ def roster_battle_state(
     composed_entries = [
         e for e in roster_items
         if getattr(e.get("instance"), "composed_models_json", None)
+        or loadouts.get(e["instance"].id, {}).get("_model_loadouts")
     ]
     if composed_entries:
         composed_unit_ids = {e["instance"].unit_id for e in composed_entries}
@@ -317,7 +320,7 @@ def roster_battle_state(
             db.execute(
                 select(models.CollectionModel)
                 .where(
-                    models.CollectionModel.owner_id == current_user.id,
+                    models.CollectionModel.owner_id == roster.owner_id,
                     models.CollectionModel.unit_id.in_(composed_unit_ids),
                 )
                 .options(selectinload(models.CollectionModel.slots))
@@ -346,7 +349,7 @@ def roster_battle_state(
                         if link.weapon_id is not None and link.weapon is not None
                     },
                     {
-                        int(link.ability_id): costs.ability_cost(link, traits, toughness=unit.toughness)
+                        costs.ability_link_loadout_key(link): costs.ability_cost(link, traits, toughness=unit.toughness)
                         for link in getattr(unit, "abilities", []) or []
                         if link.ability_id is not None and link.ability is not None
                     },
@@ -359,7 +362,9 @@ def roster_battle_state(
                 if w.get("weapon_id") is not None
             }
             entry["collection_groups"] = collection_match.composition_groups(
-                collection_match.parse_selection(ru.composed_models_json),
+                collection_match.saved_composition(
+                    unit, loadouts[ru.id], ru, owned_by_unit.get(unit.id, {}).values(),
+                ),
                 owned_by_unit.get(unit.id, {}),
                 weapon_names, ability_names, weapon_cost_map, ability_cost_map,
                 unit_name=unit.name,

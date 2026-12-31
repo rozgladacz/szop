@@ -49,7 +49,9 @@
             <li class="nav-item"><a class="nav-link" href="/auth/contact">{{ t('Kontakt') }}</a></li>
             {% if user and user.is_admin %}
             <li class="nav-item"><a class="nav-link" href="/users">Użytkownicy</a></li>
-            {% if not request.state.public_mode %}
+            {% if request.state.public_mode and not request.state.local_preview %}
+            <li class="nav-item"><a class="nav-link" href="/admin/release">{{ t("Aktualizacja") }}</a></li>
+            {% elif not request.state.public_mode %}
             <li class="nav-item"><a class="nav-link" href="/admin">Aktualizacja</a></li>
             {% endif %}
             {% endif %}
@@ -92,8 +94,8 @@
     <script src="{{ url_for('static', path='/js/modules/roster_adders.js') }}"></script>
     <script src="{{ url_for('static', path='/js/modules/ability_picker.js') }}"></script>
     <script src="{{ url_for('static', path='/js/modules/weapon_picker.js') }}"></script>
-    <script src="{{ url_for('static', path='/js/modules/roster_editor.js') }}"></script>
-    <script src="{{ url_for('static', path='/js/modules/roster_collection_models.js') }}"></script>
+    <script src="{{ url_for('static', path='/js/modules/roster_editor.js') }}?v={{ app_version | urlencode }}"></script>
+    <script src="{{ url_for('static', path='/js/modules/roster_collection_models.js') }}?v={{ app_version | urlencode }}"></script>
     <script src="{{ url_for('static', path='/js/modules/model_count_controls.js') }}"></script>
     <script src="{{ url_for('static', path='/js/modules/roster_warnings.js') }}"></script>
     <script src="{{ url_for('static', path='/js/modules/armory_tree.js') }}"></script>

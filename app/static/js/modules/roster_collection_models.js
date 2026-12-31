@@ -29,23 +29,21 @@
     let activeItem = null;
     let rosterUnitId = '';
     let data = null;                 // odpowiedź endpointu
+    let editNumber = 0;
+    const edits = new Map();
     const selections = new Map();    // collection_model_id (str) -> qty (może > available = proxy)
     let proxies = [];                // [{weapons: {wid: cnt}, qty}] — proxy wariantów nieposiadanych
     const passiveMap = new Map();    // slug -> 0/1
     const mountedByModel = new Map(); // model id (str) -> {slotId(str): weapon_id|null} (override magnetyzacji, per-oddział)
 
     let saveTimer = null;
-    let saveController = null;
-    let saveSeq = 0;
-    let appliedSeq = 0;
+    let saving = null;
     let pendingChanges = false;
     let savedSomething = false;
     if (window.SZOPI18n) {
       window.SZOPI18n.beforeLanguageChange.push(async () => {
         if (!modelsMode || !rosterUnitId) return;
-        if (saveTimer) window.clearTimeout(saveTimer);
-        saveTimer = null;
-        if (!await doSave() || pendingChanges || saveTimer) {
+        if (!await flushChanges()) {
           throw new Error('Unsaved model composition');
         }
       });
@@ -56,7 +54,14 @@
     const getActiveItem = () => root.querySelector('[data-roster-item].active');
     const weaponName = (wid) => ((data && data.weapon_names) || {})[String(wid)] || `${trUI('Broń')} #${wid}`;
     const abilityName = (aid) => (window.SZOPI18n ? window.SZOPI18n.abilityLabel(((data && data.ability_names) || {})[String(aid)]) : ((data && data.ability_names) || {})[String(aid)]) || `${trUI('Zdolność')} #${aid}`;
-    const availableOf = (m) => Number(m.available != null ? m.available : m.count) || 0;
+    const mountValue = value => String(value).startsWith('a:') ? value : Number(value) || null;
+    const availableOf = (m) => {
+      const inventoryId = m.inventoryId ?? m.id;
+      const usedByVariants = data.models.reduce((total, row) =>
+        row !== m && (row.inventoryId ?? row.id) === inventoryId
+          ? total + (selections.get(String(row.id)) || 0) : total, 0);
+      return Math.max(0, Number(m.available ?? m.count) - usedByVariants);
+    };
 
     // W trybie modeli chowamy CAŁY klasyczny formularz (jego puste, rozciągliwe
     // `flex-grow-1` sekcje zostawiałyby lukę pod statystykami w szerokim układzie).
@@ -79,6 +84,7 @@
       hideEls().forEach((el) => el.classList.remove('d-none'));
       setClassicHidden(false);
       data = null;
+      edits.clear();
       selections.clear();
       proxies = [];
       passiveMap.clear();
@@ -88,13 +94,7 @@
     }
 
     async function exitModelsMode() {
-      if (saveTimer) {
-        window.clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      if (pendingChanges && aggregate().count > 0) {
-        await doSave();
-      }
+      if (!await flushChanges()) return;
       if (savedSomething && rosterUnitId) {
         window.location.href = `/rosters/${rosterId}?selected=${rosterUnitId}`;
         return;
@@ -112,6 +112,11 @@
       }
       const unitId = item.getAttribute('data-roster-unit-id');
       if (!unitId) return;
+      data = null;
+      edits.clear();
+      selections.clear();
+      proxies = [];
+      mountedByModel.clear();
       activeItem = item;
       rosterUnitId = unitId;
       modelsMode = true;
@@ -129,9 +134,18 @@
           `/rosters/${rosterId}/units/${rosterUnitId}/collection-models`,
           { headers: { Accept: 'application/json' }, credentials: 'same-origin' },
         );
+        if (rosterUnitId !== unitId || !modelsMode) return;
+        if (resp.status === 409) {
+          const conflict = await resp.json();
+          panel.textContent = conflict.detail;
+          return;
+        }
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        data = await resp.json();
+        const responseData = await resp.json();
+        if (rosterUnitId !== unitId || !modelsMode) return;
+        data = responseData;
       } catch (err) {
+        if (rosterUnitId !== unitId || !modelsMode) return;
         panel.innerHTML = `<div class="text-danger small">${escapeHtml(trUI('Nie udało się wczytać modeli kolekcji.'))}</div>`;
         return;
       }
@@ -143,21 +157,34 @@
       (data.models || []).forEach((m) => {
         if (Array.isArray(m.slots) && m.slots.length) {
           const d = {};
-          m.slots.forEach((slot) => { d[String(slot.id)] = slot.selected != null ? Number(slot.selected) : null; });
+          m.slots.forEach((slot) => { d[String(slot.id)] = mountValue(slot.selected); });
           mountedByModel.set(String(m.id), d);
         }
       });
+      // Each mount variant has a separate local row and shares the same stock.
+      let variantId = -1;
       (Array.isArray(data.composed) ? data.composed : []).forEach((entry) => {
         if (!entry) return;
         const qty = Math.max(0, parseInt(entry.qty, 10) || 0);
         if (qty <= 0) return;
         if (entry.id != null) {
-          selections.set(String(entry.id), (selections.get(String(entry.id)) || 0) + qty);
-          // Override magnetyzacji z zapisanej kompozycji (per-oddział).
-          if (entry.mounted && typeof entry.mounted === 'object') {
-            const d = mountedByModel.get(String(entry.id)) || {};
-            Object.entries(entry.mounted).forEach(([sid, wid]) => { d[String(sid)] = wid != null ? Number(wid) : null; });
-            mountedByModel.set(String(entry.id), d);
+          const source = data.models.find(m => m.id === entry.id);
+          if (!source) return;
+          let row = source;
+          if (selections.has(String(entry.id)) && source.slots?.length) {
+            row = { ...source, inventoryId: source.id, id: variantId-- };
+            data.models.push(row);
+          }
+          const rowId = String(row.id);
+          selections.set(rowId, (selections.get(rowId) || 0) + qty);
+          if (source.slots?.length) {
+            const choices = {};
+            source.slots.forEach(slot => {
+              const sid = String(slot.id);
+              choices[sid] = mountValue(Object.hasOwn(entry.mounted || {}, sid)
+                ? entry.mounted[sid] : slot.selected);
+            });
+            mountedByModel.set(rowId, choices);
           }
         } else {
           proxies.push({
@@ -176,6 +203,17 @@
     // Efektywna broń modelu = bazowa + aktualnie wybrane sloty magnetyzacji.
     // Dla modeli bez slotów zwraca gotowe `m.weapons` (serwer autorytatywny;
     // ten podgląd tylko odzwierciedla bieżące wybory magnetyzacji na żywo).
+    function effectiveAbilities(m) {
+      if (!m.base_abilities) return null;
+      const keys = [...m.base_abilities];
+      const mounted = mountedByModel.get(String(m.id)) || {};
+      for (const slot of m.slots || []) {
+        const choice = mounted[String(slot.id)];
+        if (typeof choice === 'string') keys.push(choice.slice(2));
+      }
+      return keys;
+    }
+
     function effectiveWeapons(m) {
       if (!Array.isArray(m.slots) || !m.slots.length) return m.weapons || {};
       const eff = {};
@@ -184,7 +222,7 @@
       m.slots.forEach((slot) => {
         let wid = mounted[String(slot.id)];
         if (wid === undefined) wid = slot.selected;
-        if (wid != null) eff[String(wid)] = (eff[String(wid)] || 0) + 1;
+        if (typeof wid === "number") eff[String(wid)] = (eff[String(wid)] || 0) + 1;
       });
       return eff;
     }
@@ -221,7 +259,8 @@
     const baseCost = () => Number(data && data.base_cost) || 0;
     const fmtCost = (v) => String(Math.round(Number(v) || 0));
     function modelCost(m, eff) {
-      let c = baseCost() + (Number(m.ability_cost) || 0);
+      const keys = effectiveAbilities(m);
+      let c = baseCost() + (keys ? keys.reduce((sum, key) => sum + abilityCost(key), 0) : Number(m.ability_cost) || 0);
       Object.entries(eff || effectiveWeapons(m)).forEach(([wid, n]) => { c += weaponCost(wid) * (Number(n) || 0); });
       return c;
     }
@@ -236,7 +275,7 @@
     // agregatem, w przeciwieństwie do statycznego m.summary).
     function modelDetail(m, eff) {
       const wsum = aggregateSummary(eff || effectiveWeapons(m));
-      const abil = (m.abilities || []).map(text => window.SZOPI18n ? window.SZOPI18n.abilityLabel(text) : text).join(', ');
+      const abil = effectiveAbilities(m)?.map(abilityName).join(", ") ?? (m.abilities || []).map(text => window.SZOPI18n ? window.SZOPI18n.abilityLabel(text) : text).join(', ');
       return abil ? `${wsum} • ${abil}` : wsum;
     }
 
@@ -275,7 +314,7 @@
           if (cur === undefined) cur = slot.selected;
           const opts = [`<option value=""${cur == null ? ' selected' : ''}>${escapeHtml(trUI('— pusty —'))}</option>`].concat(
             (slot.options || []).map((o) =>
-              `<option value="${o.id}"${String(cur) === String(o.id) ? ' selected' : ''}>${escapeHtml(o.name)}</option>`),
+              `<option value="${escapeHtml(String(o.id))}"${String(cur) === String(o.id) ? ' selected' : ''}>${escapeHtml(o.name)}</option>`),
           ).join('');
           return `<div class="d-flex align-items-center gap-1 mt-1">
               <span class="text-muted small" style="min-width:5rem">${escapeHtml(slot.name)}</span>
@@ -302,7 +341,7 @@
         .map((wid) => `<option value="${wid}">${escapeHtml(weaponName(wid))}</option>`)
         .join('');
       const abilOpts = ((data && data.proxy_ability_options) || [])
-        .map((a) => `<option value="${a.id}">${escapeHtml(window.SZOPI18n ? window.SZOPI18n.abilityLabel(a.name) : a.name)}</option>`)
+        .map((a) => `<option value="${escapeHtml(String(a.id))}">${escapeHtml(window.SZOPI18n ? window.SZOPI18n.abilityLabel(a.name) : a.name)}</option>`)
         .join('');
       const list = proxies.map((p, i) => {
         const wsum = aggregateSummary(
@@ -345,6 +384,19 @@
         ${abilFooter}`;
     }
 
+    function manualList() {
+      const entries = data?.manual || [];
+      if (!entries.length) return '';
+      return '<details class="mb-2"><summary>' + escapeHtml(trUI('Dodane ręcznie do oddziału')) +
+        ' (' + entries.length + ')</summary><ol class="small">' +
+        entries.map(entry => {
+          const parts = Object.entries(entry.weapons || {}).map(([id, n]) =>
+            n + ' × ' + (data.weapon_names?.[id] || '#' + id));
+          for (const id of entry.abilities || []) parts.push(data.ability_names?.[id] || '#' + id);
+          return '<li>' + escapeHtml(parts.join(', ') || '—') + '</li>';
+        }).join('') + '</ol></details>';
+    }
+
     function renderPanel() {
       const agg = aggregate();
       panel.innerHTML = `
@@ -358,6 +410,7 @@
           <div class="text-muted small" data-models-preview-weapons>${escapeHtml(aggregateSummary(agg.weapons))}</div>
         </div>
         <div class="fw-semibold small text-uppercase text-muted mb-1">${escapeHtml(trUI('Modele'))}</div>
+        <div data-manual-list>${manualList()}</div>
         <div data-models-list>${ownedRowsHtml()}</div>
         <div class="fw-semibold small text-uppercase text-muted mt-2 mb-1">${escapeHtml(trUI('Proxy (uzupełnienie braków)'))}</div>
         <div data-proxy-list>${proxyRowsHtml()}</div>`;
@@ -426,31 +479,57 @@
       }, SAVE_DEBOUNCE_MS);
     }
 
-    function buildSelectionPayload() {
+    function buildSelectionPayload(order) {
       const out = [];
       selections.forEach((qty, id) => {
         if (qty <= 0) return;
-        const entry = { id: Number(id), qty };
         const model = ((data && data.models) || []).find((m) => String(m.id) === String(id));
+        const entry = { id: model?.inventoryId ?? Number(id), qty };
         if (model && Array.isArray(model.slots) && model.slots.length) {
           const mounted = mountedByModel.get(String(id)) || {};
           entry.mounted = {};
           model.slots.forEach((slot) => {
             let v = mounted[String(slot.id)];
             if (v === undefined) v = slot.selected;
-            entry.mounted[String(slot.id)] = v != null ? Number(v) : null;
+            entry.mounted[String(slot.id)] = mountValue(v);
           });
         }
+        order.push(edits.get(id) || 0);
         out.push(entry);
       });
       proxies.forEach((p) => {
         const qty = Math.max(0, parseInt(p.qty, 10) || 0);
+        if (qty > 0) order.push(edits.get(p) || 0);
         if (qty > 0) out.push({ id: null, weapons: p.weapons || {}, abilities: p.abilities || [], qty });
       });
       return out;
     }
 
+    // A canceled HTTP request can still commit. Finish each write before the next
+    // snapshot, including when switching units, modes or language.
+    async function flushChanges() {
+      if (saveTimer) window.clearTimeout(saveTimer);
+      saveTimer = null;
+      if (!pendingChanges && !saving) return true;
+      return doSave();
+    }
+
     async function doSave() {
+      if (saving) return saving;
+      saving = (async () => {
+        do {
+          if (!await saveSnapshot()) return false;
+        } while (pendingChanges && !saveTimer);
+        return !pendingChanges;
+      })();
+      try {
+        return await saving;
+      } finally {
+        saving = null;
+      }
+    }
+
+    async function saveSnapshot() {
       if (!rosterUnitId) return false;
       const agg = aggregate();
       if (agg.count <= 0) {
@@ -471,12 +550,11 @@
       form.set('count', String(agg.count));
       form.set('loadout_json', JSON.stringify(baseLoadout));
       form.set('custom_name', targetItem ? (targetItem.getAttribute('data-unit-custom-name') || '') : '');
-      form.set('composed_models_json', JSON.stringify(buildSelectionPayload()));
+      const order = [];
+      form.set('composed_models_json', JSON.stringify(buildSelectionPayload(order)));
+      form.set('model_order', JSON.stringify(order));
 
-      const seq = ++saveSeq;
       pendingChanges = false;
-      if (saveController) saveController.abort();
-      saveController = new AbortController();
       setStatus(trUI('Zapisywanie…'));
       try {
         const resp = await fetch(`/rosters/${rosterId}/units/${targetUnitId}/update`, {
@@ -484,19 +562,27 @@
           body: form,
           headers: { Accept: 'application/json' },
           credentials: 'same-origin',
-          signal: saveController.signal,
         });
+        if (resp.status === 409) {
+          const conflict = await resp.json();
+          if (rosterUnitId === targetUnitId) {
+            pendingChanges = true;
+            setStatus(conflict.detail, true);
+          }
+          return false;
+        }
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const payload = await resp.json();
-        if (seq >= appliedSeq) {
-          appliedSeq = seq;
-          root.dispatchEvent(new CustomEvent('roster:models-saved', { detail: payload }));
+        root.dispatchEvent(new CustomEvent('roster:models-saved', { detail: payload }));
+        if (rosterUnitId === targetUnitId && data) {
           savedSomething = true;
-          if (rosterUnitId === targetUnitId) setStatus(trUI('Zapisano'));
+          if (payload.manual) data.manual = payload.manual;
+          const list = panel.querySelector('[data-manual-list]');
+          if (list) list.innerHTML = manualList();
+          if (!pendingChanges) setStatus(trUI('Zapisano'));
         }
         return true;
       } catch (err) {
-        if (err && err.name === 'AbortError') return false;
         pendingChanges = true;
         setStatus(trUI('Błąd zapisu'), true);
         return false;
@@ -514,7 +600,9 @@
       if (ownedInput) {
         let qty = parseInt(ownedInput.value, 10);
         if (!Number.isFinite(qty) || qty < 0) { qty = 0; ownedInput.value = '0'; }
-        selections.set(String(ownedInput.getAttribute('data-models-qty')), qty);
+        const row = String(ownedInput.getAttribute('data-models-qty'));
+        if (qty > (selections.get(row) || 0)) edits.set(row, ++editNumber);
+        selections.set(row, qty);
         refreshAfterChange();
         return;
       }
@@ -523,6 +611,7 @@
         const i = parseInt(proxyInput.getAttribute('data-proxy-qty'), 10);
         let qty = parseInt(proxyInput.value, 10);
         if (!Number.isFinite(qty) || qty < 0) { qty = 0; proxyInput.value = '0'; }
+        if (proxies[i] && qty > proxies[i].qty) edits.set(proxies[i], ++editNumber);
         if (proxies[i]) proxies[i].qty = qty;
         refreshAfterChange();
       }
@@ -534,7 +623,8 @@
       if (!slotSel) return;
       const [mid, sid] = slotSel.getAttribute('data-slot-mounted').split(':');
       const cur = mountedByModel.get(String(mid)) || {};
-      cur[String(sid)] = slotSel.value === '' ? null : Number(slotSel.value);
+      cur[String(sid)] = mountValue(slotSel.value);
+      edits.set(String(mid), ++editNumber);
       mountedByModel.set(String(mid), cur);
       // Re-render: broń i koszt wiersza zależą od zamontowania (żywa magnetyzacja).
       renderPanel();
@@ -548,6 +638,7 @@
         const sel = panel.querySelector('[data-proxy-weapon]');
         const wid = sel ? sel.value : '';
         proxies.push({ weapons: wid ? { [String(wid)]: 1 } : {}, abilities: [], qty: 1 });
+        edits.set(proxies[proxies.length - 1], ++editNumber);
         renderPanel();
         scheduleSave();
         return;
@@ -565,6 +656,7 @@
         } else {
           proxies.push({ weapons: { [String(wid)]: 1 }, abilities: [], qty: 1 });
         }
+        edits.set(proxies[proxies.length - 1], ++editNumber);
         renderPanel();
         scheduleSave();
         return;
@@ -573,12 +665,15 @@
       const addAbilBtn = event.target.closest('[data-proxy-add-ability]');
       if (addAbilBtn) {
         const sel = panel.querySelector('[data-proxy-ability]');
-        const aid = sel ? parseInt(sel.value, 10) : NaN;
-        if (!Number.isFinite(aid)) { setStatus(trUI('Wybierz zdolność do dodania.')); return; }
+        const aid = sel && sel.value ? (/^\d+$/.test(sel.value) ? Number(sel.value) : sel.value) : null;
+        if (!aid) { setStatus(trUI('Wybierz zdolność do dodania.')); return; }
         if (!proxies.length) proxies.push({ weapons: {}, abilities: [], qty: 1 });
         const last = proxies[proxies.length - 1];
         last.abilities = last.abilities || [];
-        if (!last.abilities.includes(aid)) last.abilities.push(aid);
+        if (!last.abilities.some(key => String(key).split(':')[0] === String(aid).split(':')[0])) {
+          last.abilities.push(aid);
+        }
+        edits.set(proxies[proxies.length - 1], ++editNumber);
         renderPanel();
         scheduleSave();
         return;
@@ -601,19 +696,15 @@
       scheduleSave();
     }
 
-    // Przełączenie na INNY oddział w trybie modeli: dokończ zapis bieżącego w tle
-    // i ZOSTAŃ w Trybie modeli — wejdź w niego dla nowo wybranego oddziału (po
-    // tym, jak roster_editor zhydratyzuje wybór; stąd setTimeout 0).
-    root.addEventListener('click', (event) => {
+    // Open the new unit only after the current composition is durable.
+    root.addEventListener('click', async (event) => {
       if (!modelsMode) return;
       const item = event.target.closest('[data-roster-item]');
       if (!item || item === activeItem) return;
-      if (saveTimer) {
-        window.clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      if (pendingChanges && aggregate().count > 0) doSave();
-      window.setTimeout(() => { if (modelsMode) enterModelsMode(item); }, 0);
+      if (!await flushChanges()) return;
+      window.setTimeout(() => {
+        if (modelsMode && item === getActiveItem()) enterModelsMode(item);
+      }, 0);
     });
   }
 

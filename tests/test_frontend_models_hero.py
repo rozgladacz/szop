@@ -53,7 +53,11 @@ const requests = [];
 const fetch = async (url, options = {}) => {
   requests.push({url, options});
   if (url.endsWith('/collection-models')) return {ok: true, json: async () => ({
-    composed: [{id: null, qty: 1, weapons: {}}], models: [],
+    composed: [{id: 14, qty: 1, mounted: {'6': 'a:50:foo|2', '7': null}},
+               {id: 14, qty: 1, mounted: {'6': 5, '7': 7}}],
+    models: [{id: 14, count: 1, base_weapons: {}, base_abilities: [],
+      slots: [{id: 6, selected: 5, options: [{id: 'a:50:foo|2', name: 'Aura'}]},
+              {id: 7, selected: 7, options: [{id: 7, name: 'Gun'}]}]}],
     passive_items: [{slug: 'bohater', label: 'Bohater', default_count: 1,
       custom_name: 'Commander <A>', display_label: 'Commander <A> [Bohater]'}],
   })};
@@ -89,7 +93,8 @@ const walk = node => [node, ...node.children.flatMap(walk)];
     await tick(); await tick();
     assert.ok(requests[0].url.endsWith('/update'));
     assert.equal(requests[0].options.body.get('composed_models_json'),
-      JSON.stringify([{id: null, weapons: {}, abilities: [], qty: 1}]));
+      JSON.stringify([{id: 14, qty: 1, mounted: {'6': 'a:50:foo|2', '7': null}},
+                      {id: 14, qty: 1, mounted: {'6': 5, '7': 7}}]));
     if (saveResult === 'ok') {
       assert.equal(dispatched.length, 1);
       assert.equal(dispatched[0].type, 'roster:models-saved');

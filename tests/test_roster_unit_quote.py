@@ -213,7 +213,8 @@ def test_calculate_roster_unit_quote_premiums_for_massive_unit(mode: str) -> Non
     assert quote["components"]["weapon"] == pytest.approx(weapon, abs=0.01)
     # Masywny counts the two active copies and the aura once across the unit.
     assert quote["components"]["active"] == pytest.approx(6 + 3 * 0.0375, abs=0.01)
-    assert quote["components"]["aura"] == pytest.approx(2 * 1.0375, abs=0.01)
+    # In total mode the aura is on the third model, away from the shared peak.
+    assert quote["components"]["aura"] == pytest.approx(2 if mode == "total" else 2 * 1.0375, abs=0.01)
 
 
 def test_calculate_roster_unit_quote_distinguishes_aura_links_sharing_one_ability_id() -> None:

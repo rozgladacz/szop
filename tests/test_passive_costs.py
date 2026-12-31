@@ -30,8 +30,8 @@ def _make_army(passive_rules: str) -> models.Army:
     )
 
 
-@pytest.mark.parametrize('name,extra', [('Transport', 0), ('Otwarty transport', 0.25), ('Platforma strzelecka', 0.25)])
-@pytest.mark.parametrize('mobility,multiplier', [('', 1), ('Samolot', 4), ('Skok', 1.5), ('Szybki', 1.25), ('Zwinny', 1.25)])
+@pytest.mark.parametrize('name,extra', [('Transport', 0), ('Otwarty transport', 0), ('Platforma strzelecka', 0)])
+@pytest.mark.parametrize('mobility,multiplier', [('', 1), ('Samolot', 4), ('Skok', 1.5), ('Szybki', 1.5), ('Zwinny', 1.25)])
 def test_transport_cost_is_shared_by_base_and_ability_prices(name, extra, mobility, multiplier):
     traits = [mobility] if mobility else []
     expected = 11 * (multiplier + extra)
@@ -602,7 +602,7 @@ def test_open_transport_reads_legacy_capacity_and_selected_mobility() -> None:
         roster_unit, {"active": active, "passive": {"otwarty_transport": 1}},
     )["wojownik"]
 
-    assert after - before == pytest.approx(2 * 4.25 * 1.075, abs=0.01)
+    assert after - before == pytest.approx(2 * 4 * 1.075, abs=0.01)
 
 
 def test_total_mode_binary_passive_okopany_scales_with_unit_model_count() -> None:

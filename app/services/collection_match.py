@@ -1,14 +1,9 @@
-"""Dopasowanie kolekcji fizycznych modeli do potrzeb rozpiski (Kolekcja Faza 2).
-
-Kierunek **suma → modele** (read-only): z agregatu RosterUnit wyliczamy ile
-posiadanych modeli pokrywa zapotrzebowanie rozpiski. Bez zmian schematu — całość
-liczona przy renderowaniu edytora. Kierunek modele → suma (kompozycja, write)
-dochodzi w etapie 2b i też korzysta z podpisu wariantu tutaj zdefiniowanego.
-"""
+"""Dopasowanie kolekcji do rozpiski, zapis profili i pamięć ręcznych wyborów."""
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import Any, Iterable
 
 from sqlalchemy import select
@@ -16,7 +11,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import models
 from ..data import abilities as ability_catalog
-from .costs import ability_link_loadout_key, calculate_roster_unit_quote, normalize_range_value
+from .costs import ability_link_loadout_key, calculate_roster_unit_quote
+from .costs.passive_state import compute_passive_state
+from .costs.role_totals import default_equipment, equipment_context, equipment_prices
+from .costs.allocation import allocate, profile_proxy, selection_key, target_equipment
 from .costs.budget import loadout_instance_count, require_equipment_count, require_model_count
 
 
@@ -91,31 +89,35 @@ def _slot_option_ability_keys(slot: models.CollectionModelSlot) -> list[str]:
     return [str(k) for k in keys if k]
 
 
+def _mounted_item(slot, mounted=None):
+    """One validated choice per slot. Numbers are weapons, a: strings are abilities."""
+    sid = str(getattr(slot, "id", None))
+    if isinstance(mounted, dict) and sid in mounted:
+        value = mounted[sid]
+        if value is None:
+            return None
+        if isinstance(value, str) and value.startswith("a:"):
+            if value[2:] in _slot_option_ability_keys(slot):
+                return value
+        else:
+            wid = _coerce_int(value)
+            if wid in _slot_option_ids(slot):
+                return wid
+    wid = getattr(slot, "selected_weapon_id", None)
+    if wid is not None:
+        return int(wid)
+    key = getattr(slot, "selected_ability_key", None)
+    return f"a:{key}" if key else None
+
+
 def collection_model_effective_weapons(
     cm: models.CollectionModel, mounted: dict[str, Any] | None = None
 ) -> dict[int, int]:
-    """Broń bazowa + zamontowane bronie ze slotów magnetyzacji.
-
-    ``mounted`` (opcjonalny override per-oddział, `{str(slot_id): weapon_id|null}`)
-    nadpisuje zamontowaną broń wybranego slotu — waliduje ją względem opcji slotu
-    (obca/nieznana → fallback do zapisanej `selected_weapon_id`; ``null`` = slot
-    pusty). Bez ``mounted`` używa zapisanej konfiguracji modelu (jak w Kolekcji).
-    """
     weapons = _model_base_weapons(cm)
-    mounted_map = mounted if isinstance(mounted, dict) else None
     for slot in cm.slots:
-        wid = slot.selected_weapon_id
-        if mounted_map is not None and str(slot.id) in mounted_map:
-            raw = mounted_map.get(str(slot.id))
-            if raw is None:
-                wid = None  # jawnie pusty slot
-            else:
-                chosen = _coerce_int(raw)
-                if chosen is not None and chosen in _slot_option_ids(slot):
-                    wid = chosen
-                # nieprawidłowa opcja → zostaje zapisana (izolacja przed obcą bronią)
-        if wid is not None:
-            weapons[int(wid)] = weapons.get(int(wid), 0) + 1
+        wid = _mounted_item(slot, mounted)
+        if isinstance(wid, int):
+            weapons[wid] = weapons.get(wid, 0) + 1
     return weapons
 
 
@@ -268,7 +270,7 @@ def describe_owned_models(
     collection_models: Iterable[models.CollectionModel],
     weapon_names: dict[int, str],
     ability_names: dict[str, str] | None = None,
-    ability_cost_map: dict[int, float] | None = None,
+    ability_cost_map: dict[str | int, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Formatuje modele do wyboru w „Trybie modeli": efektywna broń + zdolności.
 
@@ -278,7 +280,7 @@ def describe_owned_models(
     zawiera broń oraz (po „•") nazwy zdolności. ``ability_names`` mapuje **pełny
     klucz zdolności** → nazwa display (z wartością, np. „Aura: Kontra").
 
-    ``ability_cost_map`` (bare ability_id → koszt) pozwala policzyć ``ability_cost``
+    ``ability_cost_map`` (pełny klucz zdolności → koszt) pozwala policzyć ``ability_cost``
     — koszt zdolności niesionych przez model. Front dolicza go do bazy + broni,
     dając „pełny koszt modelu" w Rozpisce (broń liczona z żywej magnetyzacji).
     """
@@ -305,27 +307,25 @@ def describe_owned_models(
                 ability_labels.append(name)
             bid = _coerce_int(k.split(":", 1)[0])
             if bid is not None:
-                ability_cost += ability_cost_map.get(bid, 0.0)
+                ability_cost += ability_cost_map.get(k, ability_cost_map.get(bid, 0.0))
         summary = ", ".join(weapon_parts) if weapon_parts else "—"
         if ability_labels:
             summary += " • " + ", ".join(ability_labels)
-        # Tylko sloty z opcjami BRONI trafiają do UI mount (per-oddział wybór broni).
-        # Sloty czysto zdolnościowe niosą zdolność przez efektywne zdolności modelu
-        # (stała konfiguracja z Kolekcji) — bez pustego dropdownu broni.
         slots = []
         for slot in cm.slots:
-            opt_ids = _slot_option_ids(slot)
-            if not opt_ids:
-                continue
-            slots.append({
-                "id": slot.id,
-                "name": slot.name,
-                "selected": slot.selected_weapon_id,
-                "options": [
-                    {"id": oid, "name": weapon_names.get(oid, f"Broń #{oid}")}
-                    for oid in sorted(opt_ids)
-                ],
-            })
+            options = [
+                {"id": oid, "name": weapon_names.get(oid, f"Broń #{oid}")}
+                for oid in sorted(_slot_option_ids(slot))
+            ]
+            options.extend(
+                {"id": "a:" + key, "name": ability_names[key]}
+                for key in _slot_option_ability_keys(slot) if key in ability_names
+            )
+            if options:
+                slots.append({
+                    "id": slot.id, "name": slot.name,
+                    "selected": _mounted_item(slot), "options": options,
+                })
         result.append({
             "id": cm.id,
             "label": (cm.label or "").strip(),
@@ -337,6 +337,8 @@ def describe_owned_models(
             "ability_cost": round(ability_cost, 2),
             "summary": summary,
         })
+        if any(isinstance(option["id"], str) for slot in slots for option in slot["options"]):
+            result[-1]["base_abilities"] = _model_ability_keys(cm, base_only=True)
     return result
 
 
@@ -354,19 +356,7 @@ def _unit_weapon_ids(unit: models.Unit) -> set[int]:
     return ids
 
 
-def _unit_ability_types(unit: models.Unit) -> dict[int, str]:
-    """``ability_id -> type`` ('active'/'aura'/'passive') dla zdolności oddziału."""
-    out: dict[int, str] = {}
-    for link in getattr(unit, "abilities", []) or []:
-        ability = getattr(link, "ability", None)
-        aid = getattr(ability, "id", None)
-        if ability is None or aid is None:
-            continue
-        out[int(aid)] = ability.type
-    return out
-
-
-def _model_ability_keys(cm: models.CollectionModel) -> list[str]:
+def _model_ability_keys(cm: models.CollectionModel, mounted=None, *, base_only=False) -> list[str]:
     """Pełne klucze zdolności modelu (`ability_link_loadout_key`, np. `"50:kontra|6"`).
 
     Obejmuje zdolności bazowe (`loadout_json.abilities`) ORAZ zamontowane w slotach
@@ -383,21 +373,12 @@ def _model_ability_keys(cm: models.CollectionModel) -> list[str]:
         for key, val in abilities.items():
             if val:
                 keys.append(str(key))
-    for slot in getattr(cm, "slots", []) or []:
-        sk = getattr(slot, "selected_ability_key", None)
-        if sk:
-            keys.append(str(sk))
+    if not base_only:
+        for slot in getattr(cm, "slots", []) or []:
+            choice = _mounted_item(slot, mounted)
+            if isinstance(choice, str):
+                keys.append(choice[2:])
     return keys
-
-
-def _model_ability_base_ids(cm: models.CollectionModel) -> list[int]:
-    """Bare ability_id niesione przez model (pełny klucz → część przed `:`)."""
-    ids: list[int] = []
-    for key in _model_ability_keys(cm):
-        bid = _coerce_int(key.split(":", 1)[0])
-        if bid is not None:
-            ids.append(bid)
-    return ids
 
 
 def unit_ability_display(unit: models.Unit) -> dict[str, str]:
@@ -442,42 +423,31 @@ def compose_loadout(
     owned_by_id: dict[int, models.CollectionModel],
     *,
     include_model_loadouts: bool = False,
+    saved_profiles=(),
+    strict_proxy=False,
 ) -> tuple[dict[str, Any], int]:
-    """Agreguje wybór modeli w loadout oddziału (modele → suma).
-
-    - ``selection``: lista wpisów ``{id, qty}`` (posiadany model) lub
-      ``{id: None, weapons: {...}, qty}`` (proxy z jawną bronią).
-    - Broń: posiadane = efektywna broń × qty; proxy = ``weapons`` ∩ pula oddziału × qty.
-    - Zdolności: aktywne/aury z posiadanych modeli i proxy (bare id) × qty;
-      ogólnooddziałowe pasywne zostają z ``base_loadout``.
-    - ``mode='total'``; ``passive`` zachowane z ``base_loadout``.
-    Zwraca ``(loadout_dict, count)`` gdzie ``count = Σ qty``.
-
-    Izolacja właściciela: ``owned_by_id`` zawiera wyłącznie modele bieżącego
-    użytkownika dla tego oddziału; obce/nieznane id są pomijane.
-
-    Ograniczenie: zdolności agregowane są po **bare id** — warianty
-    parametryzowane (np. ``"50:furia|6"``) kolapsują do bazowego id (tracąc
-    parametr), zgodnie z formatem sekcji ``active``/``aura`` loadoutu rozpiski.
-    """
+    """Aggregate validated selected models, retaining parameterized ability keys."""
     valid_weapon_ids = _unit_weapon_ids(unit)
-    ability_types = _unit_ability_types(unit)
+    valid_keys = _ability_keys(unit)
     weapons: dict[str, int] = {}
     active: dict[str, int] = {}
     aura: dict[str, int] = {}
     model_loadouts: list[dict[str, Any]] = []
+    # Historical proxy equipment may no longer be selectable. Only allow the
+    # exact copies already persisted for this unit, never arbitrary client IDs.
+    originals = {}
+    for profile in saved_profiles or ():
+        originals.setdefault(selection_key(profile_proxy(profile)), []).append(profile)
     count = 0
 
     def _model_abilities(base_ids: Iterable[Any]) -> dict[str, dict[str, int]]:
         result: dict[str, dict[str, int]] = {"active": {}, "aura": {}}
         for raw in base_ids:
-            bid = _coerce_int(raw)
-            if bid is None:
-                continue
-            section = ability_types.get(bid)
+            key = _resolve_key(raw, valid_keys)
+            section = valid_keys.get(key)
             if section in result:
                 costs = result[section]
-                costs[str(bid)] = costs.get(str(bid), 0) + 1
+                costs[key] = costs.get(key, 0) + 1
         return result
 
     for entry in selection or []:
@@ -490,11 +460,10 @@ def compose_loadout(
         cm = owned_by_id.get(cm_id) if cm_id is not None else None
         if cm_id is not None and cm is None:
             continue  # obcy/nieznany model — pomijamy (izolacja właściciela)
-        count += qty
-        require_model_count(count)
+        require_model_count(count + qty)
         if cm is not None:
             equipment = collection_model_effective_weapons(cm, entry.get("mounted"))
-            ability_ids = _model_ability_base_ids(cm)
+            ability_ids = _model_ability_keys(cm, entry.get("mounted"))
         else:
             equipment = _weapon_multiset(entry.get("weapons"))
             ability_ids = entry.get("abilities") or []
@@ -502,6 +471,18 @@ def compose_loadout(
         model["weapons"] = {
             str(wid): c for wid, c in equipment.items() if cm is not None or wid in valid_weapon_ids
         }
+        if cm is None and originals:
+            copies = originals.get(selection_key(entry), [])
+            if len(copies) >= qty:
+                model = copies[-1]
+                del copies[-qty:]
+        if cm is None and strict_proxy:
+            # Reject a stale edit instead of saving a different, stripped proxy.
+            require_equipment_count(sum(model["weapons"].values()) * qty + len(ability_ids) * qty)
+            if (model["weapons"] != {k: v for k, v in entry.get("weapons", {}).items() if v}
+                    or len(ability_ids) != sum(model["active"].values()) + sum(model["aura"].values())):
+                continue
+        count += qty
         for section, total in (("weapons", weapons), ("active", active), ("aura", aura)):
             for key, amount in model[section].items():
                 total[key] = total.get(key, 0) + qty * amount
@@ -548,6 +529,38 @@ def parse_selection(raw: Any) -> list[dict[str, Any]]:
     return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
 
 
+def update_manual_history(ru, selection, profiles, order=None):
+    """Keep inactive preferences and remove newest active copies first."""
+    history = parse_selection(ru.manual_models_json)
+    before = Counter()
+    for row in parse_selection(ru.composed_models_json):
+        before[selection_key(row)] += row["qty"]
+    additions = []
+    offset = 0
+    for i, row in enumerate(selection):
+        key = selection_key(row)
+        qty = row["qty"]
+        extra = max(0, qty - before[key])
+        before[key] = max(0, before[key] - qty)
+        if extra:
+            entry = {k: v for k, v in row.items() if k != "qty"}
+            priority = order[i] if order and i < len(order) and type(order[i]) is int else i
+            for profile in profiles[offset + qty - extra:offset + qty]:
+                additions.append((priority, {"entry": entry, "profile": profile, "current": entry}))
+        offset += qty
+    result = [pref for _, pref in sorted(additions, key=lambda a: a[0], reverse=True)]
+    for pref in history:
+        if pref["current"] is not None:
+            key = selection_key(pref["current"])
+            if before[key] > 0:
+                before[key] -= 1
+                continue
+        result.append(pref)
+    # Bound stored history independently of the current selection.
+    require_equipment_count(len(result))
+    ru.manual_models_json = json.dumps(result, ensure_ascii=False)
+
+
 def used_in_other_units(
     roster: models.Roster, unit_id: int, exclude_roster_unit_id: int | None
 ) -> dict[int, int]:
@@ -569,288 +582,159 @@ def used_in_other_units(
     return used
 
 
-def _best_mount_effective(
-    cm: models.CollectionModel,
-    target: dict[int, int],
-    mount_need: dict[int, int] | None = None,
-) -> tuple[dict[int, int], dict[str, int | None] | None]:
-    """Dla derywacji: dobierz zamontowaną broń modelu magnetyzowanego tak, by
-    pasowała do `target` (loadout), zamiast zapisanej domyślnej. Zwraca
-    ``(efektywna_broń, mounted|None)``. ``mounted=None`` dla modeli bez slotów.
-
-    Dla każdego slotu wybiera opcję POTRZEBNĄ w loadoutcie (a nie np. zapisane
-    „Działo Plazmowe", gdy oddział ma „Miotacz ognia"); jeśli żadna opcja nie jest
-    potrzebna — zostawia zapisaną (o ile mieści się w loadoutcie), inaczej pusty.
-
-    Gdy podano ``mount_need`` (ile sztuk danej broni MUSI pochodzić z zamontowań,
-    bo nie pokrywa jej baza pozostałych modeli), slot montuje broń tylko w ramach
-    tego budżetu — nie klonuje broni, którą i tak dostarczy baza (np. Sentinel z
-    Miotaczem w bazie: 2 modele = 2 Miotacze bez montowania trzeciego).
-    """
-    slots = list(getattr(cm, "slots", []) or [])
-    if not slots:
-        return _model_base_weapons(cm), None
-    eff = _model_base_weapons(cm)
-    # Lokalna kopia budżetu — dwa sloty TEGO modelu nie mogą zamontować tej samej
-    # broni ponad `mount_need` (globalny budżet dekrementuje dopiero caller po
-    # zafiksowaniu; tu pilnujemy limitu w obrębie modelu).
-    remaining = dict(mount_need) if mount_need is not None else None
-
-    def _needed(oid: int) -> bool:
-        if target.get(oid, 0) - eff.get(oid, 0) <= 0:
-            return False
-        return remaining is None or remaining.get(oid, 0) > 0
-
-    mounted: dict[str, int | None] = {}
-    for slot in slots:
-        chosen: int | None = None
-        for oid in sorted(_slot_option_ids(slot)):
-            if _needed(oid):
-                chosen = oid
-                break
-        if chosen is None and slot.selected_weapon_id is not None and _needed(int(slot.selected_weapon_id)):
-            chosen = int(slot.selected_weapon_id)
-        if chosen is not None:
-            eff[chosen] = eff.get(chosen, 0) + 1
-            if remaining is not None and chosen in remaining:
-                remaining[chosen] = max(remaining[chosen] - 1, 0)
-        mounted[str(slot.id)] = chosen
-    return eff, mounted
+def _ability_keys(unit):
+    return {
+        ability_link_loadout_key(link): link.ability.type
+        for link in getattr(unit, "abilities", []) or []
+        if link.ability is not None and link.ability.type in ("active", "aura")
+    }
 
 
-def derive_composition(
-    unit: models.Unit,
-    current_loadout: dict[str, Any] | None,
-    count: int,
-    owned_models: list[models.CollectionModel],
-    available: dict[int, int],
-) -> list[dict[str, Any]]:
-    """Best-effort suma→modele: odtwórz oddział (broń + zdolności) jako selekcję
-    modeli, preferując posiadane; braki uzupełnij proxy. Punkt startowy — user
-    koryguje miękkimi limitami.
+def _resolve_key(raw, valid):
+    key = str(raw)
+    if key in valid:
+        return key
+    if ":" not in key:
+        variants = [k for k in valid if k.startswith(key + ":")]
+        if len(variants) == 1:
+            return variants[0]
+    return None
 
-    FAZA A: przypisz posiadane modele pokrywające zapotrzebowanie (najpierw
-    pokrycie zdolności, potem nakład broni). FAZA B: RESZTĘ (residual weapon/
-    ability target) rozłóż DOKŁADNIE na pozostałe sloty proxy — broń
-    specjalistyczna po jednej na model (round-robin), broń podstawowa dopełnia.
-    Dzięki temu proxy odtwarzają dokładny agregat broni oddziału (nie zawyżają
-    broni podstawowej klonowaniem „domyślnego modelu"). Zdolności bare id.
-    """
+
+def split_classic(db, roster, ru, loadout, count, *, persist=False, cache=None, used=None):
+    """Use one server proposal in preview, persistence and migration."""
     require_model_count(count)
-    cl = current_loadout or {}
-    raw = _weapon_multiset(cl.get("weapons"))
-    mode = str(cl.get("mode") or "per_model").strip().lower()
-    multiplier = 1 if mode == "total" else max(int(count), 1)
-    weapon_target = {wid: c * multiplier for wid, c in raw.items()}
+    if count <= 0:
+        return
+    cache = {} if cache is None else cache
+    owner_key = (roster.owner_id, ru.unit_id)
+    if owner_key not in cache:
+        cache[owner_key] = fetch_owned_models(db, *owner_key) if roster.owner_id is not None else []
+    admin_key = ("admin", ru.unit_id)
+    if admin_key not in cache:
+        cache[admin_key] = fetch_admin_patterns(db, ru.unit_id)
+    owned = cache[owner_key]
+    if used is None:
+        used = used_in_other_units(roster, ru.unit_id, ru.id) if owned else {}
+    available = {m.id: max(0, m.count - used.get(m.id, 0)) for m in owned}
+    history = parse_selection(ru.manual_models_json)
+    profiles = []
+    rows = derive_composition(ru.unit, loadout, count, owned, available, cache[admin_key], history, profiles)
+    if len(profiles) != count:
+        raise ValueError(f"Incorrect number of models in unit {ru.id}")
+    loadout["_model_loadouts"] = profiles
+    if persist:
+        ru.composed_models_json = json.dumps(rows, ensure_ascii=False)
+        ru.manual_models_json = json.dumps(history, ensure_ascii=False)
 
-    # Zdolności do odtworzenia (aktywne + aury, bare id) z agregatu oddziału.
-    ability_target: dict[int, int] = {}
-    for section in ("active", "aura"):
-        sec = cl.get(section)
-        if isinstance(sec, dict):
-            for raw_aid, cnt in sec.items():
-                aid = _coerce_int(str(raw_aid).split(":", 1)[0])
-                n = _coerce_int(cnt) or 0
-                if aid is not None and n > 0:
-                    ability_target[aid] = ability_target.get(aid, 0) + n
-    require_equipment_count(sum(weapon_target.values()) + sum(ability_target.values()))
 
-    # „Domyślny model" — baza proxy: domyślne uzbrojenie oddziału.
-    default_weapons: dict[int, int] = {}
-    for weapon, c in getattr(unit, "default_weapon_loadout", []) or []:
-        wid = getattr(weapon, "id", None)
-        if wid is not None and int(c) > 0:
-            default_weapons[int(wid)] = default_weapons.get(int(wid), 0) + int(c)
-    default_wids = set(default_weapons)
-
-    # Kategoria broni: wręcz (zasięg 0) vs dystans — do parowania w proxy tak, by
-    # każdy model miał broń do walki wręcz (i pary specjalistów melee+dystans).
-    weapon_is_melee: dict[int, bool] = {}
-    for link in getattr(unit, "weapon_links", []) or []:
-        wid = getattr(link, "weapon_id", None)
-        if wid is None:
-            continue
-        w = getattr(link, "weapon", None)
-        rng = getattr(w, "effective_range", None) if w is not None else None
-        weapon_is_melee[int(wid)] = normalize_range_value(rng) == 0
-    dwid = getattr(unit, "default_weapon_id", None)
-    if dwid is not None:
-        dw = getattr(unit, "default_weapon", None)
-        rng = getattr(dw, "effective_range", None) if dw is not None else None
-        weapon_is_melee.setdefault(int(dwid), normalize_range_value(rng) == 0)
-
-    avail = {cm.id: int(available.get(cm.id, 0)) for cm in owned_models}
-    abilities_of = {cm.id: set(_model_ability_base_ids(cm)) for cm in owned_models}
-    # Broń bazowa każdego modelu — policz raz (parsuje loadout_json). Reużywana w
-    # `base_supply` poniżej oraz jako `slotless_weapons` w pętli Fazy A (mount
-    # liczymy tylko dla slotowanych; modele bez slotów mają stałą broń = bazę).
-    base_weapons_of = {cm.id: _model_base_weapons(cm) for cm in owned_models}
-    slotless_weapons = {cm.id: base_weapons_of[cm.id] for cm in owned_models if not cm.slots}
-
-    # Budżet montowania: broń bazowa jest bezwarunkowa (każdy fizyczny model ją
-    # ma), więc sloty NIE powinny dodawać broni, którą i tak dostarczy baza innych
-    # modeli. `mount_need[wid]` = ile sztuk MUSI pochodzić z zamontowań =
-    # target − podaż bazowa. Bez tego 2 Sentinele z Miotaczem w bazie + slot na
-    # Miotacz klonowały 3. Miotacz i psuły sumę (owned z 2 Miotaczami + proxy).
-    # Podaż liczymy z NAJWYŻEJ `count` fizycznych modeli (tyle wejdzie do oddziału)
-    # — inaczej K skopiowanych wpisów (przycisk „Kopiuj") zawyżało podaż do K×count,
-    # zerowało mount_need i blokowało potrzebny mount → fałszywe proxy.
-    base_supply: dict[int, int] = {}
-    budget = max(int(count), 1)
-    for cm in owned_models:
-        if budget <= 0:
+def saved_composition(unit, loadout, roster_unit, owned):
+    """Retain a snapshot even when a collection item has changed or disappeared."""
+    selection = parse_selection(getattr(roster_unit, "composed_models_json", None))
+    profiles = loadout.get("_model_loadouts")
+    if not isinstance(profiles, list) or len(profiles) != roster_unit.count:
+        return selection
+    if any(
+        not isinstance(model, dict) or not isinstance(model.get(section), dict)
+        for model in profiles for section in ("weapons", "active", "aura")
+    ):
+        return selection
+    owned_by_id = {model.id: model for model in owned}
+    result = []
+    offset = 0
+    for entry in selection:
+        quantity = _coerce_int(entry.get("qty")) or 0
+        if quantity <= 0 or offset + quantity > len(profiles):
             break
-        n = min(avail[cm.id], budget)
-        if n <= 0:
-            continue
-        for wid, c in base_weapons_of[cm.id].items():
-            base_supply[wid] = base_supply.get(wid, 0) + c * n
-        budget -= n
-    mount_need = {wid: max(c - base_supply.get(wid, 0), 0) for wid, c in weapon_target.items()}
-
-    sel: dict[int, int] = {}
-    # Mount + efektywna broń ZAFIKSOWANE per model (id) przy pierwszym przypisaniu.
-    # Front trzyma jeden mount na model, więc ten sam fizyczny model NIE może mieć
-    # dwóch różnych zamontowań — kopia z innym mountem idzie jako PROXY, nie nadwyżka.
-    # Różne modele w kolekcji (różne id) mogą dostać różne mounty.
-    eff_of: dict[int, dict[int, int]] = {}
-    mount_of: dict[int, tuple | None] = {}
-    proxy_entries: list[dict[str, Any]] = []
-    assigned = 0
-
-    def _consume_weapons(ew: dict[int, int]) -> None:
-        for wid, c in ew.items():
-            if wid in weapon_target:
-                weapon_target[wid] = max(weapon_target[wid] - c, 0)
-                if weapon_target[wid] == 0:
-                    weapon_target.pop(wid, None)
-
-    def _consume_abilities(aids: Iterable[int]) -> None:
-        for aid in aids:
-            if aid in ability_target:
-                ability_target[aid] = max(ability_target[aid] - 1, 0)
-                if ability_target[aid] == 0:
-                    ability_target.pop(aid, None)
-
-    def _cand_eff_mount(cm: models.CollectionModel) -> tuple[dict[int, int], tuple | None]:
-        # Zafiksowane po pierwszym przypisaniu; inaczej najlepszy mount vs RESZTA.
-        if cm.id in eff_of:
-            return eff_of[cm.id], mount_of[cm.id]
-        if cm.id in slotless_weapons:
-            return slotless_weapons[cm.id], None
-        eff, mounted = _best_mount_effective(cm, weapon_target, mount_need)
-        return eff, (tuple(sorted(mounted.items())) if mounted else None)
-
-    # FAZA A: przypisz posiadane modele, których PEŁNE uzbrojenie (i zdolności)
-    # mieści się w RESZCIE zapotrzebowania. Agregat = DOKŁADNIE loadout (bez broni
-    # spoza rozpiski). Preferuj fizycznie dostępne (avail>0), potem większe
-    # pokrycie; nadwyżka ponad available dozwolona (miękki limit → proxy wariantu),
-    # ale z tym samym mountem — inny mount trafia do Fazy B jako proxy.
-    while assigned < count:
-        best = None  # (cm, eff, mkey)
-        best_key = (False, 0)
-        for cm in owned_models:
-            eff, mkey = _cand_eff_mount(cm)
-            if not eff or not all(weapon_target.get(w, 0) >= c for w, c in eff.items()):
-                continue
-            if not all(ability_target.get(aid, 0) > 0 for aid in abilities_of[cm.id]):
-                continue
-            key = (avail[cm.id] > 0, sum(eff.values()) + len(abilities_of[cm.id]))
-            if key > best_key:
-                best_key = key
-                best = (cm, eff, mkey)
-        if best is None:
-            break
-        cm, eff, mkey = best
-        if cm.id not in eff_of:  # zafiksuj mount tego modelu przy pierwszym użyciu
-            eff_of[cm.id] = eff
-            mount_of[cm.id] = mkey
-            if mkey:  # zdejmij zamontowaną broń z globalnego budżetu montowania
-                for _sid, wid in mkey:
-                    if wid is not None:
-                        mount_need[wid] = max(mount_need.get(wid, 0) - 1, 0)
-        sel[cm.id] = sel.get(cm.id, 0) + 1
-        avail[cm.id] -= 1
-        assigned += 1
-        _consume_weapons(eff)
-        _consume_abilities(abilities_of[cm.id])
-
-    # FAZA B: RESZTĘ zapotrzebowania (residual po Fazie A) rozłóż na sloty proxy,
-    # PARTYCJONUJĄC dokładnie broń i zdolności. Per KATEGORIA (wręcz/dystans):
-    # broń specjalistyczna pakowana na najmniej modeli (o `slots` domyślnych na
-    # model), broń podstawowa tworzy PEŁNE modele domyślne na pozostałych. Dzięki
-    # temu: {Grobowe:2, Podwójne:1} → {Podwójne} + {Grobowe ×2}; a układ
-    # melee+dystans → pary specjalistów i każdy model z bronią do walki wręcz
-    # (np. {Piłomiecz, Hellpistol} + {Lekka, Hellgun}×9).
-    remaining = max(count - assigned, 0)
-    if remaining > 0:
-        bucket_w: list[dict[str, int]] = [{} for _ in range(remaining)]
-        bucket_a: list[list[int]] = [[] for _ in range(remaining)]
-        slot = 0
-        for aid in sorted(ability_target):
-            for _ in range(ability_target[aid]):
-                bucket_a[slot % remaining].append(aid)
-                slot += 1
-
-        def _cat(wid: int) -> int:
-            return 0 if weapon_is_melee.get(wid, False) else 1  # 0=wręcz, 1=dystans
-
-        def _flat(predicate) -> list[int]:
-            out: list[int] = []
-            for wid in sorted(w for w in weapon_target if predicate(w)):
-                out.extend([wid] * weapon_target[wid])
-            return out
-
-        # Sloty domyślne per kategoria (ile broni danej kategorii ma model domyślny).
-        default_slots = {0: 0, 1: 0}
-        for wid, c in default_weapons.items():
-            default_slots[_cat(wid)] += c
-
-        # Per kategoria: broń specjalistyczną upchnij na PIERWSZE `cn` modeli
-        # (cn = ceil(specjalistów / slotów) — najmniej modeli), broń podstawową
-        # rozłóż na POZOSTAŁE. Wszystkie kategorie startują od modelu 0, więc
-        # specjaliści melee+dystans parują się na tych samych (najniższych) modelach,
-        # a bazowa broń wypełnia luki kategorii (np. {Piłomiecz,Bolt}+{Lekka,Granatnik}).
-        for cat in (0, 1):
-            slots = default_slots[cat] or 1
-            spec = _flat(lambda w: w not in default_wids and _cat(w) == cat)
-            cn = min(-(-len(spec) // slots), remaining) if spec else 0
-            for i, wid in enumerate(spec):
-                b = bucket_w[i % max(cn, 1)]
-                b[str(wid)] = b.get(str(wid), 0) + 1
-            base_models = list(range(cn, remaining)) or list(range(remaining))
-            base = _flat(lambda w: w in default_wids and _cat(w) == cat)
-            for j, wid in enumerate(base):
-                b = bucket_w[base_models[j % len(base_models)]]
-                b[str(wid)] = b.get(str(wid), 0) + 1
-
-        for wdict, alist in zip(bucket_w, bucket_a):
-            proxy_entries.append({
-                "id": None,
-                "weapons": wdict,
-                "abilities": sorted(set(alist)),
-                "qty": 1,
-            })
-
-    selection: list[dict[str, Any]] = []
-    for cid, q in sel.items():
-        if q <= 0:
-            continue
-        entry: dict[str, Any] = {"id": cid, "qty": q}
-        mkey = mount_of.get(cid)
-        if mkey:  # magnetyzacja dobrana do loadoutu (per-oddział)
-            entry["mounted"] = dict(mkey)
-        selection.append(entry)
-    # Scal identyczne proxy (ten sam wariant) w jeden wpis z qty.
-    merged: dict[tuple, dict[str, Any]] = {}
-    for p in proxy_entries:
-        key = (tuple(sorted(p["weapons"].items())), tuple(p["abilities"]))
-        if key in merged:
-            merged[key]["qty"] += p["qty"]
+        current, size = compose_loadout(unit, [entry], {}, owned_by_id, include_model_loadouts=True)
+        if size == quantity and current["_model_loadouts"] == profiles[offset:offset + quantity]:
+            result.append(entry)
         else:
-            merged[key] = dict(p)
-    selection.extend(merged.values())
-    return selection
+            result.extend(profile_proxy(profile) for profile in profiles[offset:offset + quantity])
+        offset += quantity
+    result.extend(profile_proxy(profile) for profile in profiles[offset:])
+    return result
+
+
+def same_equipment(previous, current, count):
+    return target_equipment(previous, count) == target_equipment(current, count)
+
+
+def fetch_admin_patterns(db: Session, unit_id: int) -> list[models.CollectionModel]:
+    """Admin exemplars only contribute anonymous equipment, never identity or stock."""
+    return list(db.scalars(
+        select(models.CollectionModel)
+        .join(models.User, models.CollectionModel.owner_id == models.User.id)
+        .where(models.User.is_admin.is_(True), models.CollectionModel.unit_id == unit_id,
+               models.CollectionModel.count > 0)
+        .options(selectinload(models.CollectionModel.slots))
+        .order_by(models.CollectionModel.position, models.CollectionModel.id)
+    ))
+
+
+def derive_composition(unit, current_loadout, count, owned_models, available, admin_models=(), history=(), profiles=None):
+    """Derive a deterministic proposal. The caller handles saved manual compositions."""
+    require_model_count(count)
+    if count <= 0:
+        return []
+    loadout = current_loadout or {}
+    valid = _ability_keys(unit)
+    target = target_equipment(loadout, count)
+    for section, key in list(target):
+        if section != "weapons":
+            resolved = _resolve_key(key, valid)
+            if resolved and resolved != key:
+                target[section, resolved] += target.pop((section, key))
+
+    state = compute_passive_state(unit, loadout)
+    traits, links, _ = equipment_context(unit, loadout, state)
+    weapon_values, ability_value = equipment_prices(unit, traits, links)
+    prices = {
+        (section, key): (*weapon_values(key), 0) if section == "weapons" else (0, 0, ability_value(key))
+        for section, key in target
+    }
+    defaults = default_equipment(unit)
+
+    def pattern(cm):
+        items = Counter({("weapons", str(w)): n for w, n in _model_base_weapons(cm).items()})
+        for raw in _model_ability_keys(cm, base_only=True):
+            key = _resolve_key(raw, valid)
+            if key:
+                items[valid[key], key] += 1
+        slots = []
+        for slot in sorted(cm.slots, key=lambda slot: slot.id):
+            opts = [("weapons", str(w)) for w in sorted(_slot_option_ids(slot))]
+            for raw in _slot_option_ability_keys(slot):
+                key = _resolve_key(raw, valid)
+                if key:
+                    opts.append((valid[key], key))
+            slots.append((str(slot.id), opts))
+        return items, slots
+
+    physical = [
+        (m.id, max(0, available.get(m.id, getattr(m, "count", 0))), *pattern(m))
+        for m in owned_models
+    ]
+    templates = [(None, count, base, slots) for _, _, base, slots in physical]
+    templates.extend((None, count, *pattern(m)) for m in admin_models)
+    stock = {mid: qty for mid, qty, _, _ in physical}
+    owned = {model.id: model for model in owned_models}
+
+    def preferences():
+        for pref in history:
+            entry, profile = pref["entry"], pref["profile"]
+            items = target_equipment({**profile, "mode": "total"}, 1)
+            mid = entry.get("id")
+            physical_entry = None
+            if stock.get(mid, 0) > 0 and items <= target:
+                rebuilt, size = compose_loadout(unit, [{**entry, "qty": 1}], {}, owned)
+                if size and target_equipment(rebuilt, 1) == items:
+                    physical_entry = entry
+            yield pref, items, physical_entry
+            if physical_entry and pref.get("current") is physical_entry:
+                stock[mid] -= 1
+
+    return allocate(target, count, prices, defaults, physical, templates, preferences(), profiles)
 
 
 # ── Faza 2c: grupy wariantów do trybu „Modele" w Stanie Bitewnym ────────────
@@ -861,7 +745,7 @@ def composition_groups(
     weapon_names: dict[int, str],
     ability_names: dict[str, str],
     weapon_cost_map: dict[int, float],
-    ability_cost_map: dict[int, float],
+    ability_cost_map: dict[str | int, float],
     unit_name: str = "",
 ) -> list[dict[str, Any]]:
     """Grupuje kompozycję (`parse_selection`) po WARIANCIE (broń + zdolności) do
@@ -890,12 +774,10 @@ def composition_groups(
             entry_label = (getattr(cm, "label", "") or "").strip()
             # Pełne klucze (z wartością) rozróżniają warianty parametryzowane aur;
             # `abilities` (gołe id) służą kosztowi i mapowaniu przekreśleń (#4).
-            display_keys = sorted(set(_model_ability_keys(cm)))
+            display_keys = sorted(_model_ability_keys(cm, entry.get("mounted")))
         else:
             weapons = _weapon_multiset(entry.get("weapons"))
-            display_keys = sorted(
-                {str(a) for a in (_coerce_int(x) for x in (entry.get("abilities") or [])) if a is not None}
-            )
+            display_keys = sorted(str(k) for k in entry.get("abilities", []) if isinstance(k, (str, int)))
         bare_ids = sorted({
             b for b in (_coerce_int(dk.split(":", 1)[0]) for dk in display_keys) if b is not None
         })
@@ -914,12 +796,13 @@ def composition_groups(
             if aparts:
                 summary += " • " + ", ".join(aparts)
             cost = sum(weapon_cost_map.get(w, 0.0) * c for w, c in weapons.items())
-            cost += sum(ability_cost_map.get(a, 0.0) for a in bare_ids)
+            cost += sum(ability_cost_map.get(k, ability_cost_map.get(_coerce_int(k.split(":")[0]), 0.0)) for k in display_keys)
             grp = {
                 "key": key,
                 "name": entry_label,  # etykieta modelu z Kolekcji (fallback niżej)
                 "weapons": {str(w): c for w, c in weapons.items()},
                 "abilities": bare_ids,
+                "ability_keys": display_keys,
                 "summary": summary,
                 "count": 0,
                 "cost": round(float(cost), 2),

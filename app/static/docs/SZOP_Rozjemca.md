@@ -118,7 +118,7 @@
 		i.	w odległości do 1″ od innego modelu swojego oddziału;
 		ii.	w odległości do 6″ od wszystkich pozostałych modeli swojego oddziału.
 	c.	Modele różnych oddziałów mogą znajdować się dowolnie blisko siebie — wymóg odstępu 1″ pomiędzy oddziałami został zniesiony.
-	d.	Szybki dodaje 4″ do zasięgu ruchu w pierwszej akcji aktywacji, a Wolny odejmuje wtedy 2″.
+	d.	Szybki dodaje 4″ do zasięgu ruchu, a Wolny odejmuje 2″ podczas pierwszej Szarży lub pierwszego Manewru w aktywacji, zależnie od tego, co nastąpi wcześniej. Wcześniejszy Ostrzał nie zużywa modyfikatora.
 	e.	Samolot może ruszyć się o maksymalnie 36″. W pierwszej akcji musi wykonać ruch i przemieścić się o co najmniej 24″. Gdy otrzymuje Przyszpilenie, odrzuca ten stan i rozpatruje test terenu zgodnie z pkt 4.d.
 
 16.	Związanie: szczególny rodzaj ruchu (pkt 15), w którym:
@@ -184,6 +184,13 @@
 	b.	Zdolności pasywne: działają stale.
 	c.	Zdolności aury(X): działają na oddziały w zasięgu X″ od oddziału z daną zdolnością. Jeżeli X nie jest podane, działają na oddział, w którym znajduje się model ze zdolnością.
 	d.	Zdolności aktywne: gracz decyduje o ich wykorzystaniu przed wykonaniem akcji lub w momencie wskazanym w opisie zdolności.
+
+	e.	Transport(X) to aura modelu. X oznacza pojemność. Sumujemy ją dla wszystkich modeli z Transportem w oddziale.
+		i.	Przewożone oddziały rozstawia się razem z przewoźnikiem w jednej aktywacji. Muszą mieć te same zdolności wpływające na Rozstawienie. Suma Wytrzymałości przewożonych oddziałów nie może przekraczać pojemności.
+		ii.	Wsiadanie i wysiadanie kosztują po jednej akcji pasażerów. Każdy model wsiadającego lub wysiadającego oddziału musi znajdować się do 2″ od modelu z Transportem. Przy wsiadaniu sprawdzamy wolną pojemność i zdejmujemy oddział z planszy. Po podwójnym ruchu przewoźnika lub jego początkowym ruchu Samolotu pasażerowie zostają Przyszpileni.
+		iii.	Po stratach dopuszcza się czasowe przekroczenie pojemności. Gdy ginie ostatni model z Transportem, przed jego usunięciem rozstawiamy wszystkich pasażerów do 2″ od niego. Stają się Wyczerpani. Dotyczy to także sytuacji, gdy inne modele przewożącego oddziału przeżyły.
+		iv.	Pozostałe rany najpierw przydziela się ocalałym modelom atakowanego oddziału. Dopiero po zniszczeniu całego oddziału nadwyżka z tego ataku przechodzi na właśnie rozstawionych pasażerów. Zachowujemy kolejność i właścicieli pul z pkt 17.e.
+		v.	Dla każdej rany przydzielający wybiera dowolny ocalały oddział pasażerów i rozpatruje ranę zgodnie z pkt 18 przed przydzieleniem kolejnej. Może ponownie wybrać ten sam oddział, o ile poprzednia rana go nie zniszczyła. Po akcji każdy ocalały oddział pasażerów, który otrzymał rany, osobno rozpatruje Przegrupowanie (pkt 20).
 
 24.	Strefa rozstawienia: obszar gry wyznaczony podczas przygotowania planszy (pkt 7.d) i przypisany do jednego z graczy.
 	a.	Domyślnie jest prostokątem wzdłuż dłuższej krawędzi pola bitwy, oddalonym o 12″ od jego środka.

@@ -279,10 +279,30 @@ def test_collection_composition_preserves_an_explicitly_unequipped_model() -> No
         ))
         export = rosters._roster_unit_export_data(state.plain_ru)
 
+        snapshot = json.loads(state.plain_ru.extra_weapons_json)
+        snapshot.pop("_model_loadouts")
+        rosters.update_roster_unit(
+            state.roster.id, state.plain_ru.id, request=SimpleNamespace(headers={}),
+            count=3, composed_models_json=None, loadout_json=json.dumps(snapshot), custom_name="Zmiana",
+            db=session, current_user=world.user,
+        )
+        assert len(json.loads(state.plain_ru.extra_weapons_json)["_model_loadouts"]) == 3
+        panel = _payload(rosters.roster_unit_collection_models(
+            state.roster.id, state.plain_ru.id, db=session, current_user=world.user,
+        ))
+        assert panel["composed"] == json.loads(selection)
         assert state.plain_ru.composed_models_json == selection
         assert quote['components']['weapon'] == 0
         assert export['weapon_details'] == []
         assert state.plain_ru.cached_cost == quote['selected_total'] == export['total_cost']
+        state.plain_ru.count += 1
+        with pytest.raises(HTTPException) as conflict:
+            rosters.roster_unit_collection_models(
+                state.roster.id, state.plain_ru.id, db=session, current_user=world.user,
+            )
+        assert conflict.value.status_code == 409
+        assert state.plain_ru.composed_models_json == selection
+
 
 
 # ---------------------------------------------------------------------------
@@ -615,3 +635,132 @@ def test_battle_state_group_id_equals_parent_id_for_attached_hero() -> None:
         group_id = int(hero_instance.id)
 
     assert group_id == 10
+
+
+def test_transport_migrates_all_models_once_and_preserves_history_on_rerun():
+    from app.services.costs.migration import refresh_v2_prices
+    with _session() as session:
+        world = _base_world(session)
+        unit = _plain_unit(session, world)
+        unit.flags = "szybki!,otwarty_transport=22"
+        transport = models.Ability(name="Transport(X)", type="aura", description="")
+        session.add(transport)
+        state = _roster_with(session, world, _hero_unit(session, world), unit)
+        ru = state.plain_ru
+        ru.count = 3
+        ru.extra_weapons_json = json.dumps({"mode": "total", "passive": {"otwarty_transport": 1}})
+        session.commit()
+        assert refresh_v2_prices(session)
+        key = f"{transport.id}:22"
+        data = json.loads(ru.extra_weapons_json)
+        assert data["aura"][key] == 3
+        selected = rosters._selected_auras(data, rosters._ability_entries(unit, "aura"), ru.count)
+        assert selected[0]["transport_capacity"] == 66
+        assert rosters._expand_ability_ids(selected) == [key] * 3
+        assert all(m["aura"][key] == 1 for m in data["_model_loadouts"])
+        assert "otwarty_transport" not in unit.flags
+        assert ru.manual_models_json == "[]"
+        ru.manual_models_json = '[{"kept": true}]'
+        session.commit()
+        assert not refresh_v2_prices(session)
+        assert json.loads(ru.manual_models_json) == [{"kept": True}]
+
+
+def test_classic_save_keeps_per_model_counts_when_legacy_mode_is_missing():
+    from app.services.costs.migration import refresh_v2_prices
+    with _session() as session:
+        world = _base_world(session)
+        state = _roster_with(session, world, _hero_unit(session, world), _plain_unit(session, world))
+        ru = state.plain_ru
+        ru.extra_weapons_json = json.dumps({"weapons": {str(world.sword.id): 1}})
+        session.commit()
+        assert refresh_v2_prices(session)
+        before = ru.cached_cost
+        saved = json.loads(ru.extra_weapons_json)
+        assert not saved.get("mode")
+        rosters.update_roster_unit(
+            state.roster.id, ru.id, request=SimpleNamespace(headers={}), count=3,
+            loadout_json=ru.extra_weapons_json, custom_name="Test", db=session, current_user=world.user,
+        )
+        current = json.loads(ru.extra_weapons_json)
+        assert current["mode"] == "per_model"
+        assert current["_model_loadouts"] == saved["_model_loadouts"]
+        assert ru.cached_cost == before
+        with pytest.raises(HTTPException) as error:
+            rosters.update_roster_unit(
+                state.roster.id, ru.id, request=SimpleNamespace(headers={}), count=3,
+                composed_models_json=json.dumps([{"id": None, "qty": 3, "weapons": {"98765": 1}}]),
+                loadout_json="{}", custom_name=None, db=session, current_user=world.user,
+            )
+        assert error.value.status_code == 409
+
+
+def test_transport_capacity_uses_each_carriers_own_variant():
+    entries = [
+        {"ability_id": 24, "loadout_key": f"24:{n}", "value": str(n), "slug": "transport",
+         "label": f"Transport({n})"} for n in (10, 22)
+    ]
+    loadout = {"aura": {"24:10": 2, "24:22": 1}, "mode": "total"}
+    selected = rosters._selected_auras(loadout, entries, 3)
+    assert selected[-1]["transport_capacity"] == 42
+    assert rosters._expand_ability_ids(selected) == ["24:10", "24:10", "24:22"]
+    selected = rosters._selected_auras({"aura": {"24:10": 1}}, entries, 3)
+    assert selected[-1]["transport_capacity"] == 30
+
+
+def test_failed_migration_rolls_back_marker_transport_and_composition(monkeypatch):
+    from app.services.costs import migration
+    with _session() as session:
+        world = _base_world(session)
+        unit = _plain_unit(session, world)
+        unit.flags = "transport=10"
+        session.add(models.Ability(name="Transport(X)", type="aura", description=""))
+        state = _roster_with(session, world, _hero_unit(session, world), unit)
+        session.commit()
+        with monkeypatch.context() as patch:
+            def fail(*args, **kwargs):
+                raise RuntimeError("interrupted")
+            patch.setattr(migration, "recalculate_roster_costs", fail)
+            with pytest.raises(RuntimeError, match="interrupted"):
+                migration.refresh_v2_prices(session)
+            session.rollback()
+        assert unit.flags == "transport=10" and not unit.abilities
+        assert state.plain_ru.composed_models_json is None
+        assert migration.refresh_v2_prices(session)
+        assert not unit.flags and len(unit.abilities) == 1
+
+
+@pytest.mark.parametrize("slug", ["transport", "platforma_strzelecka", "otwarty_transport"])
+def test_optional_transport_disabled_stays_off(slug):
+    from app.services.costs.migration import refresh_v2_prices
+    with _session() as session:
+        world = _base_world(session)
+        unit = _plain_unit(session, world)
+        unit.flags = f"{slug}=10?"
+        session.add(models.Ability(name="Transport(X)", type="aura", description=""))
+        state = _roster_with(session, world, _hero_unit(session, world), unit)
+        state.plain_ru.extra_weapons_json = json.dumps({"mode": "total", "passive": {slug: 0}})
+        session.commit()
+        assert refresh_v2_prices(session)
+        data = json.loads(state.plain_ru.extra_weapons_json)
+        assert not unit.flags and len(unit.abilities) == 1
+        assert not any(data["aura"].values())
+        assert not any(m["aura"] for m in data["_model_loadouts"])
+
+
+def test_matching_stock_is_shared_in_roster_order_during_migration():
+    from app.services.costs.migration import refresh_v2_prices
+    with _session() as session:
+        world = _base_world(session)
+        unit = _plain_unit(session, world)
+        owned = models.CollectionModel(owner=world.user, unit=unit, count=43,
+                                       loadout_json=json.dumps({"weapons": {str(world.sword.id): 1}}))
+        roster = models.Roster(name="Podział", army=world.army, owner=world.user)
+        session.add_all([owned, roster])
+        rows = [models.RosterUnit(roster=roster, unit=unit, count=20, position=pos) for pos in (2, 0, 1)]
+        session.add_all(rows)
+        session.commit()
+        assert refresh_v2_prices(session)
+        def physical(row):
+            return sum(e["qty"] for e in json.loads(row.composed_models_json) if e["id"] == owned.id)
+        assert [physical(row) for row in rows] == [3, 20, 20]

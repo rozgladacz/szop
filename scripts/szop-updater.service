@@ -1,0 +1,22 @@
+[Unit]
+Description=SZOP release installer
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/szop/szop_updater.py
+WorkingDirectory=/srv/szop
+StateDirectory=szop-updater
+StateDirectoryMode=0711
+UMask=0077
+Restart=on-failure
+RestartSec=10
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/szop
+
+[Install]
+WantedBy=multi-user.target

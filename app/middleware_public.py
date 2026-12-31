@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from . import config
+from .services.release_client import DIRECTORY
 
 AUTH_BODY_LIMIT = 4096
 PRIVATE_PATHS = {
@@ -33,14 +34,20 @@ def _reject_public_request(scope) -> JSONResponse | None:
     if root_path and (path == root_path or path.startswith(root_path + "/")):
         path = path[len(root_path):]
     path = path.rstrip("/")
-    if path == "/admin" or path.startswith("/admin/") or path in PRIVATE_PATHS:
+    release_path = not config.LOCAL_PUBLIC_PREVIEW and path in {
+        "/admin/release", "/admin/release/status", "/admin/release/start",
+    }
+    if config.RELEASE_PANEL and (DIRECTORY / "maintenance").exists():
+        if scope["method"] != "GET" or path not in {"/auth/login", "/admin/release/status"}:
+            return JSONResponse({"detail": "Maintenance"}, status_code=503)
+    if path in PRIVATE_PATHS or (not release_path and (path == "/admin" or path.startswith("/admin/"))):
         return JSONResponse({"detail": "Not found"}, status_code=404)
 
     method = scope["method"]
     headers = Headers(scope=scope)
     if method not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(headers):
         return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
-    if method == "POST" and path in {"/auth/login", "/auth/register", "/auth/contact"}:
+    if method == "POST" and path in {"/auth/login", "/auth/register", "/auth/contact", "/admin/release/start"}:
         media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
         length = headers.get("content-length", "")
         if media_type != "application/x-www-form-urlencoded":
@@ -61,4 +68,5 @@ class PublicAccessMiddleware:
                 await response(scope, receive, send)
                 return
             scope.setdefault("state", {})["public_mode"] = True
+            scope["state"]["local_preview"] = config.LOCAL_PUBLIC_PREVIEW
         await self.app(scope, receive, send)

@@ -1,0 +1,12 @@
+# Optional production overlay. Keep the control directory read-only.
+services:
+  szop-app:
+    environment:
+      SZOP_RELEASE_PANEL: "true"
+    volumes:
+      - type: bind
+        source: /var/lib/szop-updater
+        target: /run/szop-updater
+        read_only: true
+        bind:
+          create_host_path: false

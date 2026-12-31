@@ -465,6 +465,8 @@ def _migrate_schema() -> None:
                         "REFERENCES roster_units(id) ON DELETE SET NULL"
                     )
                 )
+            if "manual_models_json" not in column_names:
+                connection.execute(text("ALTER TABLE roster_units ADD COLUMN manual_models_json TEXT"))
             if "composed_models_json" not in column_names:
                 logger.info("Adding composed_models_json column to roster_units table")
                 connection.execute(

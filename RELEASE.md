@@ -39,6 +39,12 @@ git push origin v1.2.3
 
 ---
 
+## Zgodność z panelem aktualizacji
+
+Przed opublikowaniem stabilnego wydania sprawdź aktualizację na odizolowanej kopii danych. Panel obsługuje publiczne wydania `vX.Y.Z`, obraz `ghcr.io/rozgladacz/szop:X.Y.Z` i zgodne `APP_VERSION`. Po publikacji porównaj digest manifestu z wynikiem budowania i sprawdź obie usługi. Nie przesuwaj opublikowanych tagów.
+
+Jeśli zmieniają się pliki Compose, skrypt na hoście, ścieżka bazy lub umowa dotycząca migracji, najpierw przygotuj host zgodnie z [DEPLOY.md](DEPLOY.md#aktualizacja). Proces aktualizuje tylko obrazy, przypięcie w `.env` i dane przez migracje aplikacji. Zakłada zachowanie znacznika `quote-v4`, identyfikatorów oddziałów, ich liczebności i powiązań bohaterów. Cofnięcie tagu w Git nie przywraca bazy.
+
 ## Co MUSI być spełnione przed każdym release
 
 ### 1. Testy zdają
@@ -86,7 +92,7 @@ Auto-generowane notatki z commitów są wystarczające dla większości release'
 
 ## Instalacja / aktualizacja
 
-cd /srv/szop && docker compose pull && docker compose up -d
+Po weryfikacji obrazu użyj panelu Aktualizacja lub procedury z DEPLOY.md.
 ```
 
 ---

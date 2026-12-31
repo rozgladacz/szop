@@ -54,6 +54,7 @@ LOCAL_COST_ENGINE_ENABLED = os.getenv("LOCAL_COST_ENGINE_ENABLED", "false").lowe
     "true",
     "yes",
 }
+RELEASE_PANEL = os.getenv("SZOP_RELEASE_PANEL", "").lower() in {"true", "1"}
 UPDATE_REPO_URL = os.getenv("UPDATE_REPO_URL", "https://github.com/rozgladacz/szop")
 UPDATE_BRANCH = os.getenv("UPDATE_BRANCH", "main")
 UPDATE_REPO_PATH = os.getenv("UPDATE_REPO_PATH", ".")

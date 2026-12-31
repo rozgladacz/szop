@@ -104,11 +104,17 @@ vm.runInNewContext(fs.readFileSync('app/static/js/modules/roster_collection_mode
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
  toggle.listeners.click({preventDefault(){}}); await tick();
- const switching=scope.SZOPI18n.beforeLanguageChange[0]();
- assert.equal(submittedCount,'1');
+ const changeLanguage=scope.SZOPI18n.beforeLanguageChange[0];
+ await changeLanguage();
+ assert.equal(submittedCount, undefined, 'Opening a saved composition must not rewrite it');
+ const input={value:'2',getAttribute(){return '0'},closest(selector){return selector==='[data-proxy-qty]' ? this : null}};
+ panel.listeners.input({target:input});
+ const switching=changeLanguage();
+ assert.equal(submittedCount,'2');
  if (EDIT_DURING_SAVE) {
-  const input={value:'2',getAttribute(){return '0'},closest(selector){return selector==='[data-proxy-qty]' ? this : null}};
+  input.value='3';
   panel.listeners.input({target:input});
+  assert.equal(submittedCount,'2');
  }
  resolveSave();
  if (EDIT_DURING_SAVE) await assert.rejects(switching, /Unsaved/);

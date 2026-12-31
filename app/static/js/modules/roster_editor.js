@@ -1389,6 +1389,7 @@ function initRosterEditor() {
             text += ` ×${numeric}`;
           }
         }
+        if (entry.transport_capacity) text += ' · Σ ' + entry.transport_capacity;
         badge.textContent = text;
         container.appendChild(badge);
         hasContent = true;

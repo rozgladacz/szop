@@ -216,16 +216,22 @@
     const groups = parseGroupsCached(card);
     if (!groups.length) return auto;
     const elim = (us && us.eliminated) || {};
-    const dead = {};
+    const dead = new Map();
     groups.forEach((g) => {
       const e = parseInt(elim[g.key], 10) || 0;
       if (e <= 0) return;
-      (g.abilities || []).forEach((aid) => { dead[aid] = (dead[aid] || 0) + e; });
+      for (const key of g.ability_keys || g.abilities || []) {
+        const id = String(key);
+        dead.set(id, (dead.get(id) || 0) + e);
+      }
     });
-    Object.keys(dead).forEach((aid) => {
-      const spans = card.querySelectorAll('[data-ability-toggle][data-ability-id="' + aid + '"]');
-      const n = Math.min(dead[aid], spans.length);
-      for (let i = 0; i < n; i++) auto.add(spans[i].dataset.abilityToggle);
+    card.querySelectorAll('[data-ability-toggle][data-ability-id]').forEach(span => {
+      const key = span.dataset.abilityId;
+      const remaining = dead.get(key) || 0;
+      if (remaining > 0) {
+        auto.add(span.dataset.abilityToggle);
+        dead.set(key, remaining - 1);
+      }
     });
     return auto;
   }
@@ -802,9 +808,15 @@
     // Suma ręcznych przekreśleń i auto-przekreśleń wynikających z eliminacji.
     const struck = new Set(us.struckAbilities || []);
     computeAutoStruck(card, us).forEach((k) => struck.add(k));
+    const total = card.querySelector("[data-transport-capacities]");
+    const capacities = total ? JSON.parse(total.dataset.transportCapacities) : {};
+    let capacity = 0;
     card.querySelectorAll("[data-ability-toggle]").forEach(function (span) {
-      span.classList.toggle("is-struck", struck.has(span.dataset.abilityToggle));
+      const disabled = struck.has(span.dataset.abilityToggle);
+      span.classList.toggle("is-struck", disabled);
+      if (!disabled) capacity += capacities[span.dataset.abilityId] || 0;
     });
+    if (total) total.textContent = String(capacity);
   }
 
   function initTooltips(root) {

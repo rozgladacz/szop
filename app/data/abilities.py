@@ -100,13 +100,13 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
         slug="szybki",
         name="Szybki",
         type="passive",
-        description="Porusza się o 4” więcej w pierwszej akcji aktywacji.",
+        description="Porusza się o 4” więcej podczas pierwszej Szarży lub Manewru w aktywacji.",
     ),
     AbilityDefinition(
         slug="wolny",
         name="Wolny",
         type="passive",
-        description="Porusza się o 2” mniej w pierwszej akcji aktywacji.",
+        description="Porusza się o 2” mniej podczas pierwszej Szarży lub Manewru w aktywacji.",
     ),
     AbilityDefinition(
         slug="harcownik",
@@ -305,22 +305,21 @@ ABILITY_DEFINITIONS: List[AbilityDefinition] = [
     AbilityDefinition(
         slug="transport",
         name="Transport",
-        type="passive",
+        type="aura",
         description=(
-            "Przyjazne oddziały o łącznej wytrzymałości do X mogą zostać transportowane przez ten oddział. "
-            "Jeżeli oddział składa się z kilku modeli z Transport(X), ich pojemność sumuje się. "
-            "Transportowany oddział jako swoją akcję może zostać rozstawiony: wszystkie jego modele muszą zostać "
-            "ustawione w odległości do 2” od dowolnych modeli transportującego oddziału. "
-            "Następnie przestaje być transportowany. "
-            "Oddział, którego wszystkie modele znajdują się do 2” od transportującego oddziału, "
-            "może jako swoją akcję zostać zdjęty z planszy i stać się transportowany, jeżeli dostępna pojemność na to pozwala. "
-            "Jeżeli część modeli transportującego oddziału zostanie zniszczona, transportowane oddziały mogą tymczasowo "
-            "przekraczać jego pojemność. Jeżeli ostatni model transportującego oddziału zostanie zniszczony, "
-            "nadmiarowe rany przechodzą na najliczniejszy transportowany oddział, "
-            "a następnie wszystkie transportowane oddziały muszą zostać natychmiast rozstawione jak wyżej i stają się Wyczerpane. "
-            "Jeżeli transportujący oddział wykona podwójny ruch lub początkowy ruch zdolności Samolot, "
-            "wszystkie transportowane oddziały zostają Przyszpilone. "
-            "Transportowane oddziały są rozstawiane razem z transporterem w jednej aktywacji i muszą mieć te same zdolności wpływające na Rozstawienie."
+            "Przyjazne oddziały o łącznej wytrzymałości do X mogą zostać transportowane przez ten oddział. Jeżeli "
+            "oddział ma kilka modeli z Transport(X), ich pojemność sumuje się. Transportowany oddział jako swoją "
+            "akcję może zostać rozstawiony: wszystkie jego modele muszą zostać ustawione w odległości do 2″ od "
+            "dowolnych modeli z Transport w tym oddziale. Następnie przestaje być transportowany. Oddział, którego "
+            "wszystkie modele znajdują się do 2″ od modelu z Transport, może jako swoją akcję zostać zdjęty z planszy"
+            " i stać się transportowany, jeżeli dostępna pojemność na to pozwala. Jeżeli część modeli "
+            "transportującego oddziału zostanie zniszczona, transportowane oddziały mogą tymczasowo przekraczać jego "
+            "pojemność. Jeżeli ostatni model z Transport z oddziału zostanie zniszczony, wszystkie transportowane "
+            "oddziały muszą zostać przed jego usunięciem rozstawione jak wyżej i stają się Wyczerpane. Jeżeli cały "
+            "transportujący oddział został zniszczony nadmiarowe rany przechodzą po jednej na właśnie rozstawione "
+            "oddziały. Jeżeli transportujący oddział wykona podwójny ruch lub początkowy ruch zdolności Samolot, "
+            "wszystkie transportowane oddziały zostają Przyszpilone. Transportowane oddziały są rozstawiane razem z "
+            "transporterem, w jednej aktywacji i muszą mieć te same zdolności wpływające na Rozstawienie."
         ),
         value_label="X",
         value_type="number",

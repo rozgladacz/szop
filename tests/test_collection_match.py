@@ -143,7 +143,7 @@ def test_build_collection_index_groups_by_variant_and_isolates_owner() -> None:
     session = _session()
     try:
         user1 = models.User(username="u1", password_hash="x")
-        user2 = models.User(username="u2", password_hash="x")
+        user2 = models.User(username="u2", password_hash="x", is_admin=True)
         session.add_all([user1, user2])
         session.flush()
 
@@ -326,7 +326,6 @@ def test_model_ability_keys_includes_slot_mounted_ability() -> None:
         )],
     )
     assert sorted(cm._model_ability_keys(model)) == ["50", "60:furia|6"]
-    assert sorted(cm._model_ability_base_ids(model)) == [50, 60]
 
 
 def test_describe_owned_models_slot_ability_in_summary_and_cost() -> None:
@@ -343,8 +342,8 @@ def test_describe_owned_models_slot_ability_in_summary_and_cost() -> None:
                                    {"60:furia|6": "Aura: Furia"}, {60: 4.0})
     assert out[0]["abilities"] == ["Aura: Furia"]
     assert out[0]["ability_cost"] == 4.0
-    # slot bez opcji broni nie tworzy pustego dropdownu broni w UI mount
-    assert out[0]["slots"] == []
+    assert out[0]["slots"][0]["selected"] == "a:60:furia|6"
+    assert out[0]["slots"][0]["options"] == [{"id": "a:60:furia|6", "name": "Aura: Furia"}]
 
 
 def test_describe_owned_models_unknown_weapon_name_fallback() -> None:
@@ -364,10 +363,10 @@ def _compose_unit() -> SimpleNamespace:
             SimpleNamespace(weapon_id=5),
             SimpleNamespace(weapon_id=7),
         ],
-        default_weapon_id=None,
+        default_weapon_id=None, default_weapon=None,
         abilities=[
-            SimpleNamespace(ability=SimpleNamespace(id=50, type="active")),
-            SimpleNamespace(ability=SimpleNamespace(id=60, type="aura")),
+            SimpleNamespace(ability=SimpleNamespace(id=50, type="active", cost_hint=2, name="Test")),
+            SimpleNamespace(ability=SimpleNamespace(id=60, type="aura", cost_hint=3, name="Test")),
         ],
     )
 
@@ -444,15 +443,16 @@ def test_used_in_other_units_sums_owned_excluding_self_and_proxies() -> None:
     assert used == {5: 2, 6: 1}
 
 
-def test_derive_composition_owned_overflow_not_proxy() -> None:
+def test_derive_composition_owned_overflow_uses_proxy() -> None:
     unit = _compose_unit()
     owned = [_owned_model(1, {"5": 1})]
-    # per_model {5:1} × count 5 = total {5:5}; posiadany wariant PASUJE — miękki
-    # limit: nadwyżka ponad available 3 to nadal ten model (qty 5), NIE proxy.
     selection = cm.derive_composition(
         unit, {"weapons": {"5": 1}, "mode": "per_model"}, 5, owned, {1: 3}
     )
-    assert selection == [{"id": 1, "qty": 5}]
+    assert selection == [
+        {"id": 1, "qty": 3},
+        {"id": None, "qty": 2, "weapons": {"5": 1}, "abilities": []},
+    ]
 
 
 def test_derive_composition_owned_with_extra_weapon_not_used() -> None:
@@ -727,9 +727,9 @@ def test_best_mount_effective_two_slots_same_weapon_respects_budget() -> None:
     slot_b = SimpleNamespace(id=2, name="Prawy",
                              option_weapon_ids_json=json.dumps([7]), selected_weapon_id=None)
     model = SimpleNamespace(loadout_json=json.dumps({"weapons": {}}), slots=[slot_a, slot_b])
-    eff, mounted = cm._best_mount_effective(model, {7: 2}, {7: 1})
-    assert eff.get(7, 0) == 1  # tylko JEDEN mount w ramach budżetu
-    assert sorted(mounted.values(), key=lambda v: v is None) == [7, None]
+    model.id = 1
+    selection = cm.derive_composition(_compose_unit(), {"weapons": {"7": 1}}, 1, [model], {1: 1})
+    assert selection == [{"id": 1, "qty": 1, "mounted": {"1": 7, "2": None}}]
 
 
 def test_derive_composition_matches_model_with_ability() -> None:
@@ -784,7 +784,7 @@ def test_fetch_owned_models_isolates_owner_and_unit() -> None:
     session = _session()
     try:
         user1 = models.User(username="u1", password_hash="x")
-        user2 = models.User(username="u2", password_hash="x")
+        user2 = models.User(username="u2", password_hash="x", is_admin=True)
         session.add_all([user1, user2])
         session.flush()
 
@@ -804,5 +804,186 @@ def test_fetch_owned_models_isolates_owner_and_unit() -> None:
         # tylko user1 + unit 100; posortowane po position
         assert [r.count for r in rows] == [1, 2]
         assert all(r.owner_id == user1.id and r.unit_id == 100 for r in rows)
+        assert [r.owner_id for r in cm.fetch_admin_patterns(session, 100)] == [user2.id]
+        assert cm.fetch_admin_patterns(session, 200) == []
     finally:
         session.close()
+
+def test_mixed_mount_switch_and_clear():
+    model = _owned_model(1, {})
+    model.slots = [SimpleNamespace(
+        id=8, selected_weapon_id=5, option_weapon_ids_json="[5]",
+        option_ability_keys_json='["50"]', selected_ability_key=None,
+    )]
+    unit = _compose_unit()
+    selection = cm.derive_composition(unit, {"active": {"50": 1}}, 1, [model], {1: 1})
+    assert selection == [{"id": 1, "qty": 1, "mounted": {"8": "a:50"}}]
+    result, _ = cm.compose_loadout(unit, selection, {}, {1: model})
+    assert result["weapons"] == {} and result["active"] == {"50": 1}
+    assert cm.collection_model_effective_weapons(model, {"8": None}) == {}
+    assert cm.collection_model_effective_weapons(model, {"8": 999}) == {5: 1}
+
+
+def test_shared_templates_and_ability_distribution():
+    unit = _compose_unit()
+    user = _owned_model(1, {"5": 1})
+    admin = _owned_model(2, {"5": 1, "7": 1})
+    loadout = {"mode": "total", "weapons": {"5": 2, "7": 1}, "active": {"50": 3}}
+    entries = cm.derive_composition(unit, loadout, 2, [user], {1: 0}, [admin])
+    assert all(entry["id"] is None for entry in entries)
+    assert sorted(len(entry["abilities"]) for entry in entries) == [1, 2]
+    restored, count = cm.compose_loadout(unit, entries, {}, {})
+    assert count == 2 and cm.same_equipment(loadout, restored, count)
+    assert entries == cm.derive_composition(unit, loadout, 2, [user], {1: 0}, [admin])
+
+def test_assault_uses_melee_first_and_ranged_tiebreak():
+    from collections import Counter
+    from app.services.costs.allocation import allocate
+    first, second, assault, ranged = [("weapons", str(i)) for i in range(1, 5)]
+    ability, variant = ("active", "50:one"), ("active", "50:two")
+    prices = {
+        first: (10, 0, 0), second: (2, 0, 0), assault: (3, 80, 0),
+        ranged: (0, 1, 0), ability: (0, 0, 10), variant: (0, 0, 1),
+    }
+    target = Counter(prices.keys())
+    proposal = allocate(target, 2, prices, Counter())
+    assert [row["weapons"] for row in proposal] == [{"1": 1, "4": 1}, {"2": 1, "3": 1}]
+    assert [row["abilities"] for row in proposal] == [["50:one"], ["50:two"]]
+
+
+def test_personal_proxy_precedes_more_expensive_admin_pattern():
+    unit = _compose_unit()
+    mine = _owned_model(1, {"5": 1})
+    admin = _owned_model(9, {"5": 1, "7": 1})
+    selection = cm.derive_composition(unit, {"mode": "total", "weapons": {"5": 1, "7": 1}},
+                                      2, [mine, _owned_model(2, {"7": 1})], {1: 0, 2: 0}, [admin])
+    assert [row["weapons"] for row in selection] == [{"5": 1}, {"7": 1}]
+
+
+def test_manual_split_survives_change_and_removal_of_collection_model():
+    unit = _compose_unit()
+    model = _owned_model(42, {"5": 2})
+    selection = [{"id": 42, "qty": 1}, {"id": None, "qty": 1, "weapons": {}}]
+    original, count = cm.compose_loadout(unit, selection, {}, {42: model}, include_model_loadouts=True)
+    ru = SimpleNamespace(count=count, composed_models_json=json.dumps(selection))
+    model.loadout_json = '{"weapons":{"7":1}}'
+    for owned in ([model], []):
+        restored = cm.saved_composition(unit, original, ru, owned)
+        assert [e["weapons"] for e in restored] == [{"5": 2}, {}]
+        assert all(e["id"] is None for e in restored)
+
+def test_two_copies_of_one_magnetized_row_can_use_distinct_mounts():
+    unit = _compose_unit()
+    model = _owned_model(1, {})
+    model.slots = [SimpleNamespace(id=1, option_weapon_ids_json="[5,7]", selected_weapon_id=5)]
+    selection = cm.derive_composition(unit, {"mode": "total", "weapons": {"5": 1, "7": 1}},
+                                      2, [model], {1: 2})
+    assert selection == [
+        {"id": 1, "qty": 1, "mounted": {"1": 5}},
+        {"id": 1, "qty": 1, "mounted": {"1": 7}},
+    ]
+
+def test_residue_frees_stock_and_reuses_physical_equipment_as_proxy():
+    unit = _compose_unit()
+    model = _owned_model(1, {"5": 1})
+    loadout = {"mode": "total", "weapons": {"5": 2, "7": 1}}
+    proposal = cm.derive_composition(unit, loadout, 2, [model], {1: 2})
+    assert [entry["id"] for entry in proposal].count(1) == 1
+    rebuilt, count = cm.compose_loadout(unit, proposal, {}, {1: model})
+    assert count == 2 and cm.same_equipment(loadout, rebuilt, count)
+
+
+def test_same_ability_variants_are_separated_even_if_first_model_is_cheaper():
+    from collections import Counter
+    from app.services.costs.allocation import allocate
+    item = ("weapons", "5")
+    first = ("aura", "60:one")
+    second = ("aura", "60:two")
+    gear = Counter({item: 1, first: 1, second: 1})
+    prices = {item: (90, 0, 0), first: (0, 0, 1), second: (0, 0, 2)}
+    proposal = allocate(gear, 2, prices, Counter())
+    assert [entry["abilities"] for entry in proposal] == [["60:one"], ["60:two"]]
+
+def test_conservation_and_determinism_for_mixed_loadouts():
+    import random
+    generator = random.Random(127)
+    unit = _compose_unit()
+    models = [_owned_model(1, {"5": 1}), _owned_model(2, {"5": 1, "7": 1}, {"50": 1})]
+    for _ in range(150):
+        count = generator.randint(1, 10)
+        loadout = {
+            "mode": "total",
+            "weapons": {str(w): generator.randrange(count * 3) for w in (5, 7)},
+            "active": {"50": generator.randrange(count + 2)},
+            "aura": {"60": generator.randrange(count + 2)},
+        }
+        proposal = cm.derive_composition(unit, loadout, count, models, {1: 2, 2: 1})
+        assert proposal == cm.derive_composition(unit, loadout, count, models, {1: 2, 2: 1})
+        rebuilt, size = cm.compose_loadout(
+            unit, proposal, {}, {m.id: m for m in models}, include_model_loadouts=True,
+        )
+        assert size == count and cm.same_equipment(loadout, rebuilt, count)
+        for section, key in (("active", "50"), ("aura", "60")):
+            amounts = [row[section].get(key, 0) for row in rebuilt["_model_loadouts"]]
+            assert max(amounts) - min(amounts) <= 1
+
+
+def test_manual_priority_survives_classic_reduction_and_skips_missing_gear():
+    unit = _compose_unit()
+    models = [_owned_model(1, {"5": 1}), _owned_model(2, {"5": 1})]
+    old = [{"qty": 3, "id": 1}]
+    row = SimpleNamespace(manual_models_json=None, composed_models_json=json.dumps(old))
+    chosen = [{"qty": 4, "id": 1}, {"qty": 1, "id": 2}]
+    loadout, _ = cm.compose_loadout(unit, chosen, {}, {m.id: m for m in models}, include_model_loadouts=True)
+    cm.update_manual_history(row, chosen, loadout["_model_loadouts"], [1, 2])
+    history = json.loads(row.manual_models_json)
+    assert [item["entry"]["id"] for item in history] == [2, 1]
+    proposal = cm.derive_composition(unit, {"mode": "total", "weapons": {"5": 1}},
+                                     1, models, {1: 4, 2: 1}, history=history)
+    assert proposal == [{"id": 2, "qty": 1}]
+    assert history[1]["current"] is None
+    again = cm.derive_composition(unit, {"mode": "total", "weapons": {"5": 2}},
+                                 2, models, {1: 4, 2: 1}, history=history)
+    assert [r["id"] for r in again] == [2, 1]
+    row.composed_models_json = json.dumps(chosen)
+    cm.update_manual_history(row, old, loadout["_model_loadouts"][:3])
+    assert json.loads(row.manual_models_json) == []
+
+
+def test_remember_proxy_before_residual_equipment_is_added():
+    unit = _compose_unit()
+    item = {"id": None, "weapons": {"5": 1}, "abilities": []}
+    pref = {"entry": item, "profile": {"weapons": {"5": 1}, "active": {}, "aura": {}}}
+    proposal = cm.derive_composition(unit, {"mode": "total", "weapons": {"5": 1, "7": 1}},
+                                     1, [], {}, history=[pref])
+    assert proposal[0]["weapons"] == {"5": 1, "7": 1}
+    assert pref["entry"]["weapons"] == {"5": 1}
+    assert pref["current"]["weapons"] == proposal[0]["weapons"]
+
+
+def test_legacy_proxy_retains_only_its_original_equipment():
+    unit = _compose_unit()
+    original = {"weapons": {"999": 2}, "active": {}, "aura": {}}
+    entry = {"id": None, "qty": 1, "weapons": {"999": 2}}
+    result, _ = cm.compose_loadout(unit, [entry, entry], {}, {}, saved_profiles=[original])
+    assert result["weapons"] == {"999": 2}
+
+
+def test_unarmed_collection_models_can_fill_unarmed_slots():
+    proposal = cm.derive_composition(_compose_unit(), {"mode": "total"}, 3, [_owned_model(1, {})], {1: 2})
+    assert proposal[0] == {"id": 1, "qty": 2}
+    assert proposal[1]["id"] is None and proposal[1]["qty"] == 1
+
+
+def test_rearming_three_automatic_proxies_prioritizes_each_copy_once():
+    old = {"id": None, "qty": 3, "weapons": {"5": 1}, "abilities": []}
+    unit = SimpleNamespace(manual_models_json=None, composed_models_json=json.dumps([old]))
+    edited = {**old, "weapons": {"7": 1}}
+    profiles = [{"weapons": edited["weapons"], "aura": {}, "active": {}}] * 3
+    cm.update_manual_history(unit, [edited], profiles, [1])
+    unit.composed_models_json = json.dumps([edited])
+    cm.update_manual_history(unit, [edited], profiles)
+    assert len(json.loads(unit.manual_models_json)) == 3
+    cm.update_manual_history(unit, [{**edited, "qty": 2}], profiles[:2])
+    history = json.loads(unit.manual_models_json)
+    assert len(history) == 2 and all(p["profile"] == profiles[0] for p in history)

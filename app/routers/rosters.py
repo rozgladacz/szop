@@ -10,14 +10,13 @@ import logging
 import math
 from collections.abc import Mapping, Sequence, Set as AbstractSet
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from ..templating import Jinja2Templates
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, undefer
 
 from .. import config, models
 from ..data.strategic_cards import (
@@ -590,7 +589,7 @@ def edit_roster(
         selected_actives = _selected_ability_entries(
             applied_loadout, active_items, "active"
         )
-        selected_auras = _selected_ability_entries(applied_loadout, aura_items, "aura")
+        selected_auras = _selected_auras(applied_loadout, aura_items, roster_unit.count)
         roster_items.append(
             {
                 "instance": roster_unit,
@@ -722,7 +721,7 @@ def duplicate_roster(
     roster_stmt = (
         select(models.Roster)
         .options(
-            selectinload(models.Roster.roster_units),
+            selectinload(models.Roster.roster_units).undefer(models.RosterUnit.manual_models_json),
         )
         .where(models.Roster.id == roster_id)
     )
@@ -749,6 +748,8 @@ def duplicate_roster(
             unit_id=roster_unit.unit_id,
             count=roster_unit.count,
             extra_weapons_json=roster_unit.extra_weapons_json,
+            composed_models_json=roster_unit.composed_models_json if roster.owner_id == current_user.id else None,
+            manual_models_json=roster_unit.manual_models_json if roster.owner_id == current_user.id else None,
             cached_cost=roster_unit.cached_cost,
             custom_name=roster_unit.custom_name,
             position=roster_unit.position,
@@ -847,6 +848,7 @@ def add_roster_unit(
     )
     roster_unit.position = max_position + 1
 
+    collection_match.split_classic(db, roster, roster_unit, loadout, count, persist=True)
     quote = _internal_roster_unit_quote(roster_unit, loadout)
     warrior_total = float(quote.get("warrior_total") or 0.0)
     shooter_total = float(quote.get("shooter_total") or 0.0)
@@ -884,7 +886,7 @@ def add_roster_unit(
         selected_actives = _selected_ability_entries(
             loadout_payload, active_items, "active"
         )
-        selected_auras = _selected_ability_entries(loadout_payload, aura_items, "aura")
+        selected_auras = _selected_auras(loadout_payload, aura_items, roster_unit.count)
         total_cost = sum(
             float(getattr(ru, "cached_cost", None) or 0.0)
             for ru in getattr(roster, "roster_units", []) or []
@@ -1124,6 +1126,7 @@ def update_roster_unit(
     loadout_json: str | None = Form(None),
     custom_name: str | None = Form(None),
     composed_models_json: str | None = Form(None),
+    model_order: str | None = Form(None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user()),
 ):
@@ -1132,6 +1135,7 @@ def update_roster_unit(
         db.execute(
             select(models.RosterUnit)
             .options(
+                undefer(models.RosterUnit.manual_models_json),
                 selectinload(models.RosterUnit.unit).options(*_unit_eager_options())
             )
             .where(models.RosterUnit.id == roster_unit_id)
@@ -1142,8 +1146,39 @@ def update_roster_unit(
     if not roster or roster_unit is None or roster_unit.roster_id != roster.id:
         raise HTTPException(status_code=404)
     _ensure_roster_edit_access(roster, current_user)
-    # Lista albo None (None ⇒ brak kompozycji → zwykła ścieżka klienta).
-    composed_selection = collection_match.parse_selection(composed_models_json) or None
+    # Ręczny rozkład pochodzi wyłącznie z selekcji lub zapisanego profilu.
+    composed_selection = None
+    if isinstance(composed_models_json, str) and composed_models_json.strip():
+        if len(composed_models_json) > 256_000:
+            raise HTTPException(422, detail="Nieprawidłowa konfiguracja modeli.")
+        try:
+            composed_selection = json.loads(composed_models_json)
+        except (ValueError, RecursionError):
+            raise HTTPException(422, detail="Nieprawidłowa konfiguracja modeli.") from None
+        if not isinstance(composed_selection, list) or not composed_selection:
+            raise HTTPException(422, detail="Nieprawidłowa konfiguracja modeli.")
+    original_count = roster_unit.count
+    has_selection = roster_unit.composed_models_json or "_model_loadouts" in (roster_unit.extra_weapons_json or "")
+    saved = _roster_unit_loadout(roster_unit) if has_selection else {}
+    if composed_selection and any(
+        not isinstance(entry, dict)
+        or type(entry.get("qty")) is not int or entry["qty"] <= 0
+        or (entry.get("id") is not None and type(entry["id"]) is not int)
+        or not isinstance(entry.get("abilities", []), list)
+        or any(type(v) not in (int, str) for v in entry.get("abilities", []))
+        or not isinstance(entry.get("mounted", {}), dict)
+        or any(v is not None and type(v) not in (int, str) for v in entry.get("mounted", {}).values())
+        or not isinstance(entry.get("weapons", {}), dict)
+        or any(type(v) is not int or v < 0 for v in entry.get("weapons", {}).values())
+        or set(entry) - ({"id", "qty", "mounted"} if entry.get("id") is not None
+                         else {"id", "qty", "weapons", "abilities"})
+        for entry in composed_selection
+    ):
+        raise HTTPException(status_code=422, detail="Nieprawidłowa liczba modeli.")
+    if composed_selection:
+        require_model_count(sum(entry["qty"] for entry in composed_selection))
+        if sum(len(json.dumps(entry, ensure_ascii=False)) * entry["qty"] for entry in composed_selection) > 256_000:
+            raise HTTPException(422, detail="Nieprawidłowa konfiguracja modeli.")
     if composed_selection is None:
         require_model_count(count)
         roster_unit.count = max(int(count), 1)
@@ -1189,6 +1224,10 @@ def update_roster_unit(
         passive_items = payload["passive_items"]
         if ru.id == roster_unit.id:
             parsed_loadout = _parse_loadout_json(loadout_json)
+            if saved and composed_selection is None and not any(
+                parsed_loadout.get(section) for section in ("weapons", "active", "aura")
+            ) and not parsed_loadout.get("mode"):
+                parsed_loadout = {**saved, "passive": parsed_loadout["passive"] or saved["passive"]}
             if composed_selection is not None:
                 # Kolekcja 2b.1: oddział komponowany z modeli — broń/aktywne/aury
                 # i liczność liczone AUTORYTATYWNIE z selekcji (modele→suma).
@@ -1196,13 +1235,15 @@ def update_roster_unit(
                 owned_by_id = {
                     m.id: m
                     for m in collection_match.fetch_owned_models(
-                        db, current_user.id, ru.unit_id
+                        db, roster.owner_id, ru.unit_id
                     )
                 }
                 parsed_loadout, composed_count = collection_match.compose_loadout(
                     ru.unit, composed_selection, parsed_loadout, owned_by_id,
-                    include_model_loadouts=True,
+                    include_model_loadouts=True, saved_profiles=saved.get("_model_loadouts"), strict_proxy=True,
                 )
+                if composed_count != sum(entry["qty"] for entry in composed_selection):
+                    raise HTTPException(status_code=409, detail="Zmieniono kolekcję. Wczytaj ponownie modele.")
                 ru.count = max(int(composed_count), 1)
             loadout = _sanitize_loadout(
                 ru.unit,
@@ -1212,10 +1253,28 @@ def update_roster_unit(
                 active_items=active_items,
                 aura_items=aura_items,
                 passive_items=passive_items,
-                exact_equipment=composed_selection is not None,
+                exact_equipment=composed_selection is not None or bool(parsed_loadout.get("mode")),
             )
             if composed_selection is not None:
                 loadout["_model_loadouts"] = parsed_loadout["_model_loadouts"]
+                try:
+                    order = json.loads(model_order) if isinstance(model_order, str) and len(model_order) <= 4096 else None
+                except (ValueError, RecursionError):
+                    order = None
+                collection_match.update_manual_history(
+                    ru, composed_selection, loadout["_model_loadouts"],
+                    order if isinstance(order, list) else None,
+                )
+                ru.composed_models_json = composed_models_json
+            else:
+                if original_count != ru.count or not saved or not collection_match.same_equipment(saved, loadout, ru.count):
+                    collection_match.split_classic(db, roster, ru, loadout, ru.count, persist=True)
+                else:
+                    for section in ("weapons", "active", "aura"):
+                        loadout[section] = saved[section]
+                    loadout["mode"] = saved.get("mode", "per_model")
+                    if saved.get("_model_loadouts"):
+                        loadout["_model_loadouts"] = saved["_model_loadouts"]
         else:
             loadout = _roster_unit_loadout(
                 ru,
@@ -1249,13 +1308,6 @@ def update_roster_unit(
         if ru.id == roster_unit.id:
             ru.custom_name = custom_name.strip() if custom_name else None
             ru.count = roster_unit.count
-            # Kolekcja 2b: zapis kompozycji tylko gdy selekcja jest poprawna
-            # (z „Trybu modeli"). Zwykła edycja (brak/niepoprawne pole) ⇒
-            # czyścimy kompozycję, bo ręczna zmiana loadoutu rozjeżdża się z
-            # wybranym zestawem modeli.
-            ru.composed_models_json = (
-                composed_models_json if composed_selection is not None else None
-            )
     affected_ids = {ru.id for ru in affected_units if ru.id is not None}
     precomputed_costs: dict[int, float] = {}
     for ru in affected_units:
@@ -1285,9 +1337,7 @@ def update_roster_unit(
             selected_actives = _selected_ability_entries(
                 loadout_payload, active_items, "active"
             )
-            selected_auras = _selected_ability_entries(
-                loadout_payload, aura_items, "aura"
-            )
+            selected_auras = _selected_auras(loadout_payload, aura_items, target.count)
             loadout_summary = _loadout_display_summary(
                 target, loadout_payload, payload["weapon_options"]
             )
@@ -1316,6 +1366,9 @@ def update_roster_unit(
         payload = {
             "unit": unit_payload,
             "units": list(unit_payloads.values()),
+            **({"manual": [collection_match.profile_proxy(p["profile"])
+                           for p in collection_match.parse_selection(roster_unit.manual_models_json)]}
+               if composed_selection is not None else {}),
             "warnings": [],
             "total_cost": total_cost,
         }
@@ -1349,6 +1402,7 @@ def roster_unit_collection_models(
         db.execute(
             select(models.RosterUnit)
             .options(
+                undefer(models.RosterUnit.manual_models_json),
                 selectinload(models.RosterUnit.unit).options(*_unit_eager_options())
             )
             .where(models.RosterUnit.id == roster_unit_id)
@@ -1372,12 +1426,8 @@ def roster_unit_collection_models(
     ability_names = collection_match.unit_ability_display(unit)
 
     # Aktualny loadout z DB (autorytatywne pasywne; wyznacza też rolę do kosztów).
-    current_loadout: Any = {}
-    if roster_unit.extra_weapons_json:
-        try:
-            current_loadout = json.loads(roster_unit.extra_weapons_json)
-        except (json.JSONDecodeError, TypeError):
-            current_loadout = {}
+    current_loadout = _roster_unit_loadout(roster_unit)
+    profiles = current_loadout.pop("_model_loadouts", None)
 
     # Koszty per-element z SILNIKA (SSOT) — DOKŁADNIE te wartości co widok klasyczny
     # (`calculate_roster_unit_quote.item_costs`, role-aware `selected_traits`), zamiast
@@ -1389,35 +1439,17 @@ def roster_unit_collection_models(
     weapon_cost_map: dict[int, float] = {
         int(wid): float(c) for wid, c in (item_costs.get("weapons") or {}).items()
     }
-    # Aktywne + aury po BARE id (klucz item_costs to pełny link key „id:wartość").
-    ability_cost_map: dict[int, float] = {}
-    for _section in ("active", "aura"):
-        for link_key, c in (item_costs.get(_section) or {}).items():
-            base_id = str(link_key).split(":", 1)[0]
-            try:
-                ability_cost_map[int(base_id)] = float(c)
-            except (TypeError, ValueError):
-                continue
-    # Zdolności aktywne/aury do dodania proxy (bare id + nazwa display). Pasywne
-    # są ogólnooddziałowe (nie per-model), więc pomijamy. Dedup po bare id.
-    proxy_ability_options: list[dict[str, Any]] = []
-    seen_ability_ids: set[int] = set()
-    for link in getattr(unit, "abilities", []) or []:
-        if link.ability is None or link.ability_id is None:
-            continue
-        if link.ability.type not in ("active", "aura"):
-            continue
-        bid = int(link.ability_id)
-        if bid in seen_ability_ids:
-            continue
-        seen_ability_ids.add(bid)
-        key = costs.ability_link_loadout_key(link)
-        proxy_ability_options.append({
-            "id": bid,
-            "name": ability_names.get(key) or ability_names.get(str(bid)) or link.ability.name,
-        })
+    ability_cost_map = {
+        str(key): float(cost)
+        for section in ("active", "aura")
+        for key, cost in (item_costs.get(section) or {}).items()
+    }
+    proxy_ability_options = [
+        {"id": int(key) if key.isdecimal() else key, "name": name}
+        for key, name in ability_names.items() if key in ability_cost_map
+    ]
 
-    owned = collection_match.fetch_owned_models(db, current_user.id, unit.id)
+    owned = collection_match.fetch_owned_models(db, roster.owner_id, unit.id) if roster.owner_id else []
     models_payload = collection_match.describe_owned_models(
         owned, weapon_names, ability_names, ability_cost_map
     )
@@ -1434,17 +1466,23 @@ def roster_unit_collection_models(
         available_map[item["id"]] = avail
 
     # Selekcja: zapisana kompozycja, albo derywacja suma→modele (2b.1c).
-    composed: Any
-    if roster_unit.composed_models_json:
-        try:
-            composed = json.loads(roster_unit.composed_models_json)
-        except (json.JSONDecodeError, TypeError):
-            composed = []
-        if not isinstance(composed, list):
-            composed = []
-    else:
+    snapshot = {**current_loadout, "_model_loadouts": profiles}
+    composed = collection_match.saved_composition(unit, snapshot, roster_unit, owned)
+    if not composed:
         composed = collection_match.derive_composition(
-            unit, current_loadout, roster_unit.count, owned, available_map
+            unit, current_loadout, roster_unit.count, owned, available_map,
+            collection_match.fetch_admin_patterns(db, unit.id),
+        )
+
+    # Legacy references may no longer fit the unit catalog. Never silently drop
+    # equipment when an automatically proposed composition is saved again.
+    rebuilt, size = collection_match.compose_loadout(
+        unit, composed, {}, {model.id: model for model in owned}, saved_profiles=profiles,
+    )
+    if size != roster_unit.count or not collection_match.same_equipment(current_loadout, rebuilt, size):
+        raise HTTPException(
+            status_code=409,
+            detail="Wyposażenie różni się od zapisu oddziału. Sprawdź broń i zdolności w trybie klasycznym. Zachowano zapisany skład.",
         )
 
     # Pasywne (2b.1e): lista dostępnych + bieżący stan z loadoutu.
@@ -1454,6 +1492,8 @@ def roster_unit_collection_models(
     return JSONResponse(_json_safe({
         "models": models_payload,
         "composed": composed,
+        "manual": [collection_match.profile_proxy(p["profile"])
+                   for p in collection_match.parse_selection(roster_unit.manual_models_json)],
         "current_loadout": current_loadout,
         "weapon_names": {str(wid): name for wid, name in weapon_names.items()},
         "weapon_costs": {str(wid): round(float(c), 2) for wid, c in weapon_cost_map.items()},
@@ -1480,6 +1520,7 @@ def quote_roster_unit(
         db.execute(
             select(models.RosterUnit)
             .options(
+                undefer(models.RosterUnit.manual_models_json),
                 selectinload(models.RosterUnit.unit).options(*_unit_eager_options())
             )
             .where(models.RosterUnit.id == roster_unit_id)
@@ -1509,9 +1550,21 @@ def quote_roster_unit(
     from ..services.costs.roster import roster_group_costs
 
     raw_loadout = request_payload.get("loadout")
-    stored_loadout = _parse_loadout_json(roster_unit.extra_weapons_json)
+    stored_loadout = _parse_loadout_json(roster_unit.extra_weapons_json, stored=True)
     quote_loadout = raw_loadout if isinstance(raw_loadout, dict) else stored_loadout
     stored_profiles = (stored_loadout or {}).get("_model_loadouts")
+    if count and (count != default_count or isinstance(raw_loadout, dict)):
+        # Only trust profiles saved by the server, never those from the client.
+        requested = _sanitize_loadout(
+            roster_unit.unit, count, quote_loadout,
+            exact_equipment=True,
+        )
+        if count != default_count or not collection_match.same_equipment(
+            stored_loadout or {}, requested, count
+        ):
+            collection_match.split_classic(db, roster, roster_unit, requested, count)
+            stored_profiles = requested["_model_loadouts"]
+        quote_loadout = requested
     group_price = None
     # Fast-path: standalone heroes (parent_roster_unit_id=None + is_hero) are never
     # in a group — skip the DB round-trip that _hero_group_partner_ids would issue.
@@ -1547,35 +1600,10 @@ def quote_roster_unit(
                 passive_items=p_payload["passive_items"],
             )
 
-        # For the current unit use the transient loadout from the request (the same
-        # payload passed to calculate_roster_unit_quote above), or the stored loadout
-        # when no transient loadout was provided.
-        c_payload = _unit_payload_cached(roster_unit.unit, unit_data_cache, unit_payloads_cache)
-        raw_loadout_dict = request_payload.get("loadout")
-        loadout_map[roster_unit.id] = (
-            _sanitize_loadout(
-                roster_unit.unit,
-                count,
-                raw_loadout_dict if isinstance(raw_loadout_dict, dict) else None,
-                weapon_options=c_payload["weapon_options"],
-                active_items=c_payload["active_items"],
-                aura_items=c_payload["aura_items"],
-                passive_items=c_payload["passive_items"],
-                exact_equipment=isinstance(stored_profiles, list),
-            )
-            if isinstance(raw_loadout_dict, dict)
-            else _roster_unit_loadout(
-                roster_unit,
-                weapon_options=c_payload["weapon_options"],
-                active_items=c_payload["active_items"],
-                aura_items=c_payload["aura_items"],
-                passive_items=c_payload["passive_items"],
-            )
-        )
-
-        quote_loadout = loadout_map[roster_unit.id]
+        quote_loadout = dict(quote_loadout or _roster_unit_loadout(roster_unit))
         if isinstance(stored_profiles, list):
             quote_loadout["_model_loadouts"] = stored_profiles
+        loadout_map[roster_unit.id] = quote_loadout
         prices = roster_group_costs(
             [roster_unit, *partner_units],
             loadout_map,
@@ -2539,6 +2567,20 @@ def _selected_ability_entries(
     return selected
 
 
+def _selected_auras(loadout, items, count):
+    selected = _selected_ability_entries(loadout, items, "aura")
+    transports = [entry for entry in selected if costs.ability_identifier(entry.get("slug") or "") == "transport"]
+    if transports:
+        factor = 1 if loadout.get("mode") == "total" else count
+        capacity = 0
+        for entry in transports:
+            entry["count"] *= factor
+            entry["capacity"] = max(0, _coerce_int(entry.get("value")))
+            capacity += entry["count"] * entry["capacity"]
+        transports[-1]["transport_capacity"] = capacity
+    return selected
+
+
 def _ability_base_label(entry: dict) -> str:
     base = entry.get("label") or entry.get("raw") or entry.get("slug") or ""
     custom = str(entry.get("custom_name") or "").strip()
@@ -2558,19 +2600,13 @@ def _expand_ability_labels(entries: list[dict]) -> list[str]:
     return labels
 
 
-def _expand_ability_ids(entries: list[dict]) -> list[int | None]:
-    """Gołe ability_id **równolegle** do `_expand_ability_labels` (ta sama kolejność
-    i rozwinięcie `× count`) — pozwala zmapować spłaszczoną etykietę na jej id
-    (np. do przekreślania zdolności po eliminacji modelu w Stanie Bitewnym)."""
-    ids: list[int | None] = []
-    for entry in entries:
-        if not entry:
-            continue
-        label = _ability_base_label(entry)
-        if label:
-            aid = _coerce_int(entry.get("ability_id"))
-            ids.extend([aid] * max(_coerce_int(entry.get("count"), 0), 1))
-    return ids
+def _expand_ability_ids(entries: list[dict]) -> list[int | str | None]:
+    """Parallel to labels. Distinguish variants such as Transport(10) and Transport(22)."""
+    return [
+        entry.get("loadout_key") or _coerce_int(entry.get("ability_id"))
+        for entry in entries if entry and _ability_base_label(entry)
+        for _ in range(max(_coerce_int(entry.get("count"), 0), 1))
+    ]
 
 
 def _ability_label_with_count(entry: dict) -> str:
@@ -2833,7 +2869,7 @@ def _extract_label_map(source: Any) -> dict[str, str]:
     return result
 
 
-def _parse_loadout_json(text: str | None) -> dict[str, Any]:
+def _parse_loadout_json(text: str | None, *, stored: bool = False) -> dict[str, Any]:
     base: dict[str, Any] = {
         "weapons": {},
         "active": {},
@@ -2851,6 +2887,8 @@ def _parse_loadout_json(text: str | None) -> dict[str, Any]:
     except json.JSONDecodeError:
         return base
     if isinstance(data, dict):
+        if stored and isinstance(data.get("_model_loadouts"), list):
+            base["_model_loadouts"] = data["_model_loadouts"]
         mode_value = data.get("mode")
         if isinstance(mode_value, str):
             mode = mode_value
@@ -3118,7 +3156,7 @@ def _sanitize_loadout(
                     value = default_value
             if value < 0:
                 value = 0
-            if section == "weapons":
+            if section == "weapons" or exact_equipment and section != "passive":
                 defaults_section[key_str] = value
             else:
                 if clamp is None:
@@ -3172,7 +3210,7 @@ def _roster_unit_loadout(
     aura_items: list[dict] | None = None,
     passive_items: list[dict] | None = None,
 ) -> dict[str, Any]:
-    raw_payload = _parse_loadout_json(roster_unit.extra_weapons_json)
+    raw_payload = _parse_loadout_json(roster_unit.extra_weapons_json, stored=True)
     stored_profiles = (raw_payload or {}).get("_model_loadouts")
     loadout = _sanitize_loadout(
         roster_unit.unit,
@@ -3500,7 +3538,7 @@ def _roster_unit_export_data(
         roster_unit, loadout, passive_items, classification_data
     )
     selected_actives = _selected_ability_entries(loadout, active_items, "active")
-    selected_auras = _selected_ability_entries(loadout, aura_items, "aura")
+    selected_auras = _selected_auras(loadout, aura_items, roster_unit.count)
     passive_labels = [
         _ability_label_with_count(entry)
         for entry in selected_passives
@@ -3565,6 +3603,9 @@ def _roster_unit_export_data(
         "aura_labels": [label for label in aura_labels if label],
         "active_ability_ids": active_ability_ids,
         "aura_ability_ids": aura_ability_ids,
+        "transport_capacities": {
+            entry["loadout_key"]: entry["capacity"] for entry in selected_auras if "capacity" in entry
+        },
         "active_descs": _build_descs(selected_actives),
         "aura_descs": _build_descs(selected_auras),
         "weapon_details": weapon_details,

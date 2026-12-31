@@ -276,7 +276,7 @@
                   {% else %}
                   {% set display_label = base_label %}
                   {% endif %}
-                  <span class="badge text-bg-warning text-dark" title="{{ (ability.display_description or ability.description) | ability_description }}">{{ (display_label) | ability }}{% if ability.count and ability.count|int > 1 %} ×{{ ability.count }}{% endif %}</span>
+                  <span class="badge text-bg-warning text-dark" title="{{ (ability.display_description or ability.description) | ability_description }}">{{ (display_label) | ability }}{% if ability.count and ability.count|int > 1 %} ×{{ ability.count }}{% endif %}{% if ability.transport_capacity %} · Σ {{ ability.transport_capacity }}{% endif %}</span>
                   {% endfor %}
                   {% if not selected_passives and not selected_actives and not selected_auras %}
                   <span class="text-muted small">Brak dodatkowych zdolności</span>

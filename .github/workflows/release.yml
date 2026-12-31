@@ -93,15 +93,10 @@ jobs:
           body: |
             ## Instalacja / aktualizacja
 
-            ```bash
-            # Pierwsza instalacja lub aktualizacja na serwerze:
-            cd /srv/szop
-            # Przed aktualizacją zapisz bieżący obraz i zrób backup zgodnie z DEPLOY.md.
-            # Przypnij SZOP_IMAGE w .env do obrazu wydania podanego poniżej.
-            docker compose pull szop-app szop-backup
-            docker compose up -d --wait szop-app szop-backup
-            ```
+            Na skonfigurowanym serwerze administrator może zatwierdzić najnowsze stabilne wydanie w panelu Aktualizacja.
+            Pierwsze wdrożenie, zmiany usługi hosta i przywracanie wykonaj według DEPLOY.md.
+            Przed migracją zachowaj spójną kopię bazy i poprzednią konfigurację. Przypnij zweryfikowany digest obrazu.
 
             Obraz Docker: `ghcr.io/rozgladacz/szop:${{ needs.build-and-push.outputs.version }}`
 
-            Szczegóły wdrożenia: [DEPLOY.md](https://github.com/${{ github.repository }}/blob/main/DEPLOY.md)
+            Szczegóły wdrożenia: [DEPLOY.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/DEPLOY.md)

@@ -7,12 +7,14 @@ from typing import Any, NamedTuple, Sequence
 
 from ._engine import _roster_unit_classification
 from .abilities import base_model_pricing
+from .allocation import allocate, target_equipment
 from .budget import loadout_instance_count, require_equipment_count, require_model_count
 from .crowding import melee_crowding_factors
 from .passive_state import _ensure_extra_data, compute_passive_state, normalize_roster_unit_count
 from .primitives import _strip_role_traits, ability_identifier
 from .unit_helpers import (
     _ability_link_value,
+    _ability_link_is_default,
     ability_cost,
     ability_link_loadout_key,
     normalize_roster_unit_loadout,
@@ -58,20 +60,20 @@ class RosterGroupPrice(NamedTuple):
     base_size: str | None
 
 
-def unit_cost_models(
-    unit: Any,
-    loadout: dict[str, Any],
-    count: int,
-    *,
-    passive_state: Any = None,
-    model_loadouts: Sequence[dict[str, Any]] | None = None,
-) -> list[ModelCost]:
-    """Build raw cost categories, before crowding, group bonuses and role."""
-    if unit is None or count <= 0:
-        return []
-    require_model_count(count)
-    mode_total = loadout.get("mode") == "total"
-    passive_state = passive_state if passive_state is not None else compute_passive_state(unit, loadout)
+def default_equipment(unit):
+    template = Counter()
+    for weapon, quantity in getattr(unit, "default_weapon_loadout", ()) or ():
+        if quantity > 0:
+            template["weapons", str(weapon.id)] += quantity
+    for link in getattr(unit, "abilities", ()) or ():
+        ability = getattr(link, "ability", None)
+        if ability and ability.type in ("active", "aura") and _ability_link_is_default(link):
+            template[ability.type, ability_link_loadout_key(link)] += 1
+    return template
+
+
+def equipment_context(unit, loadout, passive_state):
+    """Use the same optional and implicit passives for proposal and quote."""
     traits = _strip_role_traits(passive_state.traits)
     known_passives = {ability_identifier(entry.get("slug")) for entry in passive_state.payload}
     ability_links = {}
@@ -90,20 +92,60 @@ def unit_cost_models(
                 known_passives.add(slug)
             continue
         ability_links[key] = link
-        if key in loadout.get(ability.type, {}) and loadout[ability.type][key] > 0:
+        if key in loadout.get(ability.type, {}) and int(loadout[ability.type][key]) > 0:
             mobility.append(slug)
 
-    base, morale, toughness = base_model_pricing(
-        unit.quality, unit.defense, unit.toughness, traits, mobility=mobility
-    )
+    return traits, ability_links, mobility
+
+
+def equipment_prices(unit, traits, ability_links):
+    """Memoize each requested item for this unit and passive selection only."""
     weapons = {
         str(link.weapon_id): link.weapon
         for link in getattr(unit, "weapon_links", ()) or ()
-        if link.weapon_id is not None and link.weapon is not None
+        if link.weapon_id is not None and getattr(link, "weapon", None) is not None
     }
     default_weapon = getattr(unit, "default_weapon", None)
     if default_weapon is not None and getattr(unit, "default_weapon_id", None) is not None:
         weapons.setdefault(str(unit.default_weapon_id), default_weapon)
+    weapon_costs: dict[str, tuple[float, float]] = {}
+    ability_costs: dict[str, float] = {}
+
+    def weapon_values(key: str) -> tuple[float, float]:
+        if key not in weapon_costs:
+            weapon = weapons.get(key.split(":", 1)[0])
+            components = weapon_cost_components(weapon, getattr(unit, "quality", 4), traits) if weapon is not None else {}
+            weapon_costs[key] = (components.get("melee", 0.0), components.get("ranged", 0.0))
+        return weapon_costs[key]
+
+    def ability_value(key: str) -> float:
+        if key not in ability_costs:
+            link = ability_links.get(key)
+            ability_costs[key] = ability_cost(link, traits, toughness=getattr(unit, "toughness", 1)) if link is not None else 0.0
+        return ability_costs[key]
+
+    return weapon_values, ability_value
+
+
+def unit_cost_models(
+    unit: Any,
+    loadout: dict[str, Any],
+    count: int,
+    *,
+    passive_state: Any = None,
+    model_loadouts: Sequence[dict[str, Any]] | None = None,
+) -> list[ModelCost]:
+    """Build raw cost categories, before crowding, group bonuses and role."""
+    if unit is None or count <= 0:
+        return []
+    require_model_count(count)
+    mode_total = loadout.get("mode") == "total"
+    passive_state = passive_state if passive_state is not None else compute_passive_state(unit, loadout)
+    traits, ability_links, mobility = equipment_context(unit, loadout, passive_state)
+
+    base, morale, toughness = base_model_pricing(
+        unit.quality, unit.defense, unit.toughness, traits, mobility=mobility
+    )
     counts = loadout["weapons"]
     active_counts = loadout["active"]
     aura_counts = loadout["aura"]
@@ -112,21 +154,7 @@ def unit_cost_models(
         multiplier=1 if mode_total else count,
     ))
 
-    weapon_costs: dict[str, tuple[float, float]] = {}
-    ability_costs: dict[str, float] = {}
-
-    def weapon_values(key: str) -> tuple[float, float]:
-        if key not in weapon_costs:
-            weapon = weapons.get(key.split(":", 1)[0])
-            components = weapon_cost_components(weapon, unit.quality, traits) if weapon is not None else {}
-            weapon_costs[key] = (components.get("melee", 0.0), components.get("ranged", 0.0))
-        return weapon_costs[key]
-
-    def ability_value(key: str) -> float:
-        if key not in ability_costs:
-            link = ability_links.get(key)
-            ability_costs[key] = ability_cost(link, traits, toughness=unit.toughness) if link is not None else 0.0
-        return ability_costs[key]
+    weapon_values, ability_value = equipment_prices(unit, traits, ability_links)
 
     def equipment_value(items: dict[str, int]) -> tuple[float, float]:
         melee = ranged = 0.0
@@ -138,7 +166,7 @@ def unit_cost_models(
 
     # An explicitly composed empty loadout remains empty. A regular unit
     # without a weapon selection receives its default armament per model.
-    composed = model_loadouts is not None and len(model_loadouts) == count and mode_total
+    composed = model_loadouts is not None and len(model_loadouts) == count
     if composed:
         for section in ("weapons", "active", "aura"):
             aggregate: Counter[str] = Counter()
@@ -151,7 +179,8 @@ def unit_cost_models(
                     composed = False
                     break
                 aggregate.update(quantities)
-            if not composed or aggregate != Counter(loadout[section]):
+            factor = 1 if mode_total else count
+            if not composed or aggregate != Counter({k: n * factor for k, n in loadout[section].items()}):
                 composed = False
                 break
     defaults = unit_default_weapons(unit) if not counts and not composed else []
@@ -159,11 +188,19 @@ def unit_cost_models(
         require_equipment_count((len(defaults) * count) + loadout_instance_count(
             (), active_counts.values(), aura_counts.values(), multiplier=1 if mode_total else count,
         ))
-    default_melee = default_ranged = 0.0
-    for weapon in defaults:
-        components = weapon_cost_components(weapon, unit.quality, traits)
-        default_melee += components["melee"]
-        default_ranged += components["ranged"]
+    if mode_total and not composed:
+        target = target_equipment(loadout, count)
+        if defaults:
+            for weapon in defaults:
+                target["weapons", str(weapon.id)] += count
+        prices = {}
+        for section, key in target:
+            prices[section, key] = (*weapon_values(key), 0) if section == "weapons" else (0, 0, ability_value(key))
+        template = default_equipment(unit)
+        profiles = []
+        allocate(target, count, prices, template, profiles=profiles)
+        model_loadouts = profiles
+        composed = True
 
     if composed:
         rows = []
@@ -174,27 +211,23 @@ def unit_cost_models(
             rows.append(ModelCost((base, melee, ranged, active, aura), toughness, morale))
         return rows
 
-    if not mode_total and "masywny" not in traits:
+    default_melee = default_ranged = 0.0
+    for weapon in defaults:
+        components = weapon_cost_components(weapon, unit.quality, traits)
+        default_melee += components["melee"]
+        default_ranged += components["ranged"]
+
+    if "masywny" not in traits:
         melee, ranged = equipment_value(counts)
         active = sum(ability_value(k) * n for k, n in active_counts.items())
         aura = sum(ability_value(k) * n for k, n in aura_counts.items())
         return [ModelCost((base, melee + default_melee, ranged + default_ranged, active, aura), toughness, morale)] * count
 
     rows = [[base, default_melee, default_ranged, 0.0, 0.0] for _ in range(count)]
-    if mode_total:
-        instances = [
-            (key, *weapon_values(key))
-            for key, quantity in counts.items() for _ in range(quantity)
-        ]
-        instances.sort(key=lambda item: (-(item[1] + item[2]), item[0]))
-        for index, (_, melee, ranged) in enumerate(instances):
-            rows[index % count][1] += melee
-            rows[index % count][2] += ranged
-    else:
-        melee, ranged = equipment_value(counts)
-        for row in rows:
-            row[1] += melee
-            row[2] += ranged
+    melee, ranged = equipment_value(counts)
+    for row in rows:
+        row[1] += melee
+        row[2] += ranged
 
     for column, items in ((3, active_counts), (4, aura_counts)):
         instances = sorted(
@@ -220,8 +253,11 @@ def price_cost_group(
     premium = sum(model.effective_toughness for model in models) / 100
     highest = [
         max(range(len(models)), key=lambda index: models[index].categories[column])
-        for column in range(5)
+        for column in range(3)
     ]
+    # Retain separate item subtotals but award both to the same carrier.
+    special_peak = max(range(len(models)), key=lambda i: sum(models[i].categories[3:]))
+    highest.extend((special_peak, special_peak))
     if melee_factors is None:
         melee_factors = melee_crowding_factors(
             [model.categories[1] for model in models], base_size
@@ -273,6 +309,10 @@ def roster_unit_role_totals(
         return {"wojownik": 0.0, "strzelec": 0.0}
     raw = payload if isinstance(payload, dict) else _ensure_extra_data(getattr(roster_unit, "extra_weapons_json", None))
     normalized = normalize_roster_unit_loadout(unit, raw)
-    rows = unit_cost_models(unit, normalized, count, passive_state=_passive_state)
+    profiles = raw.get("_model_loadouts") if isinstance(raw, dict) else None
+    rows = unit_cost_models(
+        unit, normalized, count, passive_state=_passive_state,
+        model_loadouts=profiles if isinstance(profiles, list) else None,
+    )
     _, (cost,) = price_cost_group([rows], getattr(unit, "base_size", None), melee_factors=melee_factors)
     return {role: cost.total(role) for role in ("wojownik", "strzelec")}

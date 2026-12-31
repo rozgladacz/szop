@@ -22,7 +22,7 @@ cp docker-compose.yml docker-compose.pre-change.yml
 test ! -f .env || cp .env .env.pre-change
 ```
 
-Pobierz spójny backup z panelu administratora albo utwórz go mechanizmem aplikacji. Nie kopiuj działającego pliku SQLite zwykłym `cp` bez zatrzymania aplikacji.
+Utwórz spójną kopię na hoście według sekcji o aktualizacji. W instalacji prywatnej możesz ją także pobrać z panelu administratora. Nie kopiuj działającego pliku SQLite zwykłym `cp` bez zatrzymania aplikacji.
 
 ## Instalacja lub uzgodnienie stosu
 
@@ -129,17 +129,72 @@ Do lokalnego sprawdzenia chronionej rejestracji uruchom osobny proces Uvicorna z
 
 ## Aktualizacja
 
-Przed aktualizacją zapisz bieżący tag lub digest `SZOP_IMAGE` i wykonaj backup. Przy przejściu na `1.4.0` zachowaj kopię bazy sprzed startu nowego obrazu. Pierwsze uruchomienie przeliczy zapisane ceny według zasad SZOP v2. Przy powrocie do poprzedniego obrazu przywróć razem z nim tę kopię bazy zgodnie z procedurą przywracania poniżej.
+### Pierwsza instalacja panelu na serwerze
+
+Pierwsze przejście z 1.4.0 wykonaj z hosta po zatwierdzeniu wdrożenia. Aplikacja przy starcie migruje Transport do aur, dzieli starsze oddziały na modele i przelicza ceny. Najpierw przećwicz zmianę na spójnej kopii, sprawdź liczbę rozpisek i oddziałów, przydziały sprzętu, powiązania bohaterów, karty oraz zgodność kosztów z eksportem. Wyjaśnij każdy pominięty oddział i ostrzeżenia o limitach. Upewnij się, że na dysku jest miejsce na obrazy i kilka kopii bazy.
+
+Panel wymaga Linuksa z systemd, Pythona 3.10+ z SQLite, dostępu przez HTTPS do GitHub Releases i GHCR, standardowego Compose i bazy `/srv/szop/data/szop.db` na tym samym systemie plików co `/srv/szop`. Zostaw domyślne `DATA_DIR` i `DB_URL`. Nie ustawiaj `APP_VERSION` w pliku `.env`. Weryfikuj wartość z obrazu. Usługa hosta korzysta z uprawnień roota do Dockera. Tylko zaufany administrator hosta może zmieniać jej kod, pliki Compose, katalog projektu i `.env`. Katalog `data` pozostaje zapisywalny dla UID 1000.
+
+1. Skopiuj z zatwierdzonego wydania plik `docker-compose.updater.yml` i oba pliki usługi z `scripts/`. Zachowaj konfigurację dotychczasowego stosu. Porównaj główny plik Compose z wydaniem. Ustal digest manifestu wydania, sprawdź repozytorium i wersję obrazu oraz dostępność poprzedniego obrazu do odtworzenia. Polecenia wykonuj jako root w jednej sesji Bash.
+2. Zainstaluj usługę i przygotuj **oddzielną** konfigurację docelową.
 
 ```bash
+set -eu
 cd /srv/szop
-docker compose pull szop-app szop-backup
-docker compose up -d --wait szop-app szop-backup
+umask 077
+install -D -m 0755 scripts/szop_updater.py /usr/local/lib/szop/szop_updater.py
+install -m 0644 scripts/szop-updater.service /etc/systemd/system/szop-updater.service
+systemctl daemon-reload
+systemctl enable --now szop-updater.service
+systemctl is-active szop-updater.service
+test -S /var/lib/szop-updater/control.sock
+backup=$(mktemp -d /srv/szop/.deploy-XXXXXXXX)
+install -m 0600 .env "$backup/before.env"
+install -m 0600 .env "$backup/next.env"
+cp docker-compose.yml "$backup/before.yml"
+docker compose ps > "$backup/services.txt"
+printf '%s\n' "$backup"
 ```
 
-Polecenia nie zmieniają stosów `opos` ani `brama`. Rollback polega na przywróceniu poprzedniej wartości `SZOP_IMAGE` i ponownym uruchomieniu tego samego polecenia `up`.
+3. W `$backup/next.env` ustaw jeden wiersz `SZOP_IMAGE=ghcr.io/rozgladacz/szop@sha256:<64 cyfry szesnastkowe>` bez cudzysłowów. Sprawdź, czy powłoka nie nadpisuje tej zmiennej. Pobierz obraz przed przerwą. Po włączeniu panelu **zawsze używaj obu plików Compose**, w tym podczas zmian konfiguracji i ręcznego restartu.
 
-Aktualizuj usługę z powłoki hosta. Standardowy Compose nie montuje gniazda Dockera do aplikacji. W publicznym trybie aktualizację, pobieranie pełnego backupu i przywracanie wykonuj poza panelem. Instalacja prywatna korzystająca z własnego obrazu zawierającego klienta Docker może optować za osobnym plikiem Compose z dostępem do demona, jeśli instalacja świadomie przyznaje aplikacji te uprawnienia.
+```bash
+unset SZOP_IMAGE
+szop_compose() { docker compose -f docker-compose.yml -f docker-compose.updater.yml "$@"; }
+szop_compose --env-file "$backup/next.env" config --quiet
+szop_compose --env-file "$backup/next.env" pull szop-app szop-backup
+docker compose stop szop-app szop-backup
+python3 - "$backup/before.db" <<'PY'
+import sqlite3, sys
+from contextlib import closing
+with closing(sqlite3.connect("file:data/szop.db?mode=ro", uri=True)) as src:
+    with closing(sqlite3.connect(sys.argv[1])) as dst:
+        src.backup(dst)
+        if dst.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise SystemExit("Błąd kopii SQLite")
+        print("Naruszenia FK przed migracją", len(dst.execute("PRAGMA foreign_key_check").fetchall()))
+PY
+sha256sum "$backup/before.db" > "$backup/before.sha256"
+touch /var/lib/szop-updater/maintenance
+install -m 0600 "$backup/next.env" .env
+szop_compose up -d --wait --wait-timeout 150 szop-app szop-backup
+szop_compose ps
+```
+
+4. Przed otwarciem zapisów sprawdź logi migracji i oba obrazy. Na spójnej kopii po zmianie zweryfikuj `PRAGMA quick_check`, brak nowych naruszeń `foreign_key_check`, znacznik `quote-v4` w `cost_migrations`, kompletność podziałów i zgodność rozpisek z eksportem. Jeśli kopia sprzed migracji nie powstała, przerwij operację i uruchom poprzednie usługi z nienaruszoną bazą i dotychczasową konfiguracją. W razie błędu po migracji użyj procedury odtwarzania poniżej.
+5. Po pozytywnej weryfikacji usuń **wyłącznie** znacznik `/var/lib/szop-updater/maintenance`. Sprawdź HTTPS, logowanie i panel `/admin/release` na koncie administratora, odmowę dla gracza oraz brak propozycji instalacji tej samej wersji. Po restarcie usługi poza czasem aktualizacji sprawdź ponownie połączenie z panelu. Pozostaw pozostałe stosy serwera bez zmian.
+
+### Kolejne wydania z panelu
+
+Administrator otwiera **Aktualizacja**, sprawdza numer i potwierdza krótką przerwę. Panel proponuje tylko nowsze stabilne wydanie GitHub `rozgladacz/szop` z tagiem `vX.Y.Z`. Proces hosta ponownie sprawdza tag i digest manifestu GHCR, pobiera obraz i blokuje drugie zlecenie. Zatrzymuje obie usługi, zapisuje `before.env` i spójną kopię `before.db` w prywatnym katalogu `.deploy-*`, aktualizuje przypięcie obrazu i uruchamia obie usługi. Kontroluje ich zdrowie, wersje, identyfikatory obrazów, integralność bazy, znacznik migracji v4, skład rozpisek i nowe naruszenia kluczy obcych. Po błędzie próbuje przywrócić poprzedni obraz z jego bazą. Katalogi wdrożeń zawierają sekrety i dane użytkowników. Przechowuj je z uprawnieniami tylko dla roota i ustal retencję niezależnie od codziennych kopii.
+
+Aplikacja ma dostęp do gniazda Unix `control.sock` (root, GID 1000, tryb 0660) w katalogu montowanym tylko do odczytu. Nie montuj `docker.sock`. Ogranicz dostęp lokalnych użytkowników do grupy 1000. Pełne kopie, przywracanie danych i zmiany samej usługi aktualizacji pozostają po stronie hosta. Przy zmianie skryptu lub jednostki systemd ponów instalację plików, `daemon-reload` i restart usługi po zakończeniu bieżącego zadania. Instalacja bez usługi hosta pokazuje w panelu informację o braku konfiguracji.
+
+### Odzyskiwanie po przerwaniu aktualizacji
+
+Sprawdź `systemctl status szop-updater`, `journalctl -u szop-updater`, `/var/lib/szop-updater/status.json` i stan obu usług Compose. Etap `interrupted` wstrzymuje nowe zlecenia do wyjaśnienia. Przed ręczną naprawą upewnij się, że nie trwa instalacja, zatrzymaj usługę aktualizującą i obie usługi SZOP. Zweryfikuj, z którego wdrożenia pochodzą kopia i poprzednie przypięcie. Jeśli aplikacja przyjęła już nowe zapisy, najpierw zabezpiecz je i uzgodnij sposób odzyskania. Przywracanie całej bazy cofnie te zapisy.
+
+Użyj poniższej procedury ręcznej z `before.env` i `before.db` z tego samego katalogu. Po nieudanej pierwszej instalacji odtwórz też poprzedni plik Compose bez rozszerzenia. Po weryfikacji obu usług i danych przenieś ewentualny `status.json` ze stanem `interrupted` do prywatnego katalogu wdrożenia, usuń znacznik `maintenance` i uruchom `systemctl start szop-updater`. Sprawdź panel i logowanie. Kod stanu `restored` oznacza udany automatyczny powrót.
 
 ## Automatyczny backup
 
@@ -153,12 +208,25 @@ rsync -az root@serwer:/srv/szop/data/backups/ ./local-backups/
 
 ## Ręczne przywracanie
 
+Przed przywróceniem sprawdź integralność kopii. Ustaw `backup` na pełną ścieżkę do zweryfikowanego katalogu wdrożenia. Poniższe polecenia dotyczą instalacji z panelem i standardową ścieżką bazy. Upewnij się, że obie usługi są zatrzymane i nikt nie zapisuje do bazy.
+
 ```bash
+set -eu
 cd /srv/szop
-docker compose stop szop-app szop-backup
-cp data/szop.db data/szop.db.before-restore
-cp /ścieżka/do/zweryfikowanego-backupu.db data/szop.db
-docker compose up -d --wait szop-app szop-backup
+umask 077
+: "${backup:?Wybierz katalog wdrożenia}"
+test -f "$backup/before.db"
+test -f "$backup/before.env"
+szop_compose() { docker compose -f docker-compose.yml -f docker-compose.updater.yml "$@"; }
+szop_compose stop szop-app szop-backup
+failed=$(mktemp -d /srv/szop/.recovery-XXXXXXXX)
+for path in data/szop.db data/szop.db-wal data/szop.db-shm data/szop.db-journal; do
+    if test -e "$path"; then mv -- "$path" "$failed/"; fi
+done
+install -m 0600 -o 1000 -g 1000 "$backup/before.db" data/szop.db
+install -m 0600 "$backup/before.env" .env
+unset SZOP_IMAGE
+szop_compose up -d --wait --wait-timeout 150 szop-app szop-backup
 ```
 
 Nie uruchamiaj starszego obrazu z nowszym schematem bez potwierdzonej zgodności migracji.
@@ -170,7 +238,7 @@ cd /srv/szop
 docker compose ps
 docker compose logs --tail 100 szop-app
 docker compose logs --tail 100 szop-backup
-cat data/update_logs.jsonl | tail -20
+journalctl -u szop-updater -n 20
 docker network inspect brama-szop
 ```
 

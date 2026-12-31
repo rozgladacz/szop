@@ -15,6 +15,21 @@ Wymagania:
 
 ---
 
+## Podział na modele i wycena v2.1
+
+Pomiary lokalne w Windows, na kopii SQLite z 9 rozpiskami i 84 oddziałami. Dla każdej operacji podano medianę z czterech powtórzeń po rozgrzewce. Widok obejmuje jedno wywołanie `edit_roster`. Wycena to suma wywołań `quote_roster_unit` dla wszystkich oddziałów rozpiski, z sesją SQLAlchemy otwieraną osobno dla każdego oddziału. Pełny wariant zwraca też ceny elementów. Krótki używa `include_item_costs=false`. Pomiar nie obejmuje sieci. Wejściowe środowisko lokalne i końcowy zestaw zależności FastAPI/Starlette różniły się, dlatego czasy traktuj orientacyjnie.
+
+| Rozpiska | Operacja | Przed (ms) | Po (ms) | SELECT przed → po | SELECT kolekcji po |
+|---|---|---:|---:|---:|---:|
+| 10 | Widok | 54,9 | 54,8 | 28 → 28 | 0 |
+| 10 | Pełna wycena | 208,4 | 204,9 | 225 → 226 | 0 |
+| 10 | Krótka wycena | 167,2 | 167,0 | 216 → 216 | 0 |
+| 13 | Widok | 56,6 | 57,0 | 28 → 28 | 0 |
+| 13 | Pełna wycena | 276,7 | 267,7 | 273 → 273 | 0 |
+| 13 | Krótka wycena | 211,8 | 228,5 | 273 → 272 | 0 |
+
+Przy powtórzeniu pomiaru krótka wycena rozpiski 13 zajęła też 213,2 ms. Dla oddziału 174 zmiana liczebności na 2, 25 i 75 modeli wymagała za każdym razem 18 zapytań SELECT, w tym 4 o kolekcje i sloty. Dla oddziału 199 było to 17 i 2. Zapisany podział omija pobranie kolekcji w widoku i podczas wyceny bez zmian. Migracja pobiera wzorce raz na właściciela i jednostkę, a rezerwacje egzemplarzy sumuje w kolejności oddziałów. Ostatnie `init_db()` z migracją kopii trwało 0,36 s.
+
 ## Limity wyceny i zapisu oddziału
 
 Pomiar na tej samej kopii rzeczywistej bazy. Cztery uruchomienia w kolejności przed, po, po, przed. Po rozgrzewce zebrano po 14 próbek na wariant i przypadek. Czasy wyceny to sumy czasów obsługi wszystkich jednostek rozpiski. Widok to czas renderowania jednej odpowiedzi `/rosters/{id}`.
